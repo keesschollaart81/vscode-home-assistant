@@ -10,6 +10,8 @@ export interface IConfigurationService {
   autoRenderTemplates: boolean;
   /** Trust the CAs the operating system trusts, as well as Node's own */
   useSystemCertificates: boolean;
+  /** Have the connected Home Assistant check automations and scripts */
+  validateWithHomeAssistant: boolean;
   /** Use static mock HA registries for local Extension Host testing. */
   devMockConnection: boolean;
   updateConfiguration(config: DidChangeConfigurationParams): void;
@@ -22,6 +24,7 @@ export interface HomeAssistantConfiguration {
   disableAutomaticFileAssociation: boolean;
   autoRenderTemplates: boolean;
   useSystemCertificates?: boolean;
+  validateWithHomeAssistant?: boolean;
   devMockConnection?: boolean;
 }
 
@@ -39,6 +42,8 @@ export class ConfigurationService implements IConfigurationService {
   public autoRenderTemplates = true;
 
   public useSystemCertificates = true;
+
+  public validateWithHomeAssistant = true;
 
   public devMockConnection = false;
 
@@ -86,8 +91,17 @@ export class ConfigurationService implements IConfigurationService {
       
       this.ignoreCertificates = !!incoming.ignoreCertificates;
       this.disableAutomaticFileAssociation = !!incoming.disableAutomaticFileAssociation;
-      this.autoRenderTemplates = incoming.autoRenderTemplates !== undefined ? !!incoming.autoRenderTemplates : true;
-      this.useSystemCertificates = incoming.useSystemCertificates !== undefined ? !!incoming.useSystemCertificates : true;
+      // Kept as they are when an update leaves them out: the auth middleware sends only the
+      // credentials, which mustn't turn a setting the user switched off back on
+      if (incoming.autoRenderTemplates !== undefined) {
+        this.autoRenderTemplates = !!incoming.autoRenderTemplates;
+      }
+      if (incoming.useSystemCertificates !== undefined) {
+        this.useSystemCertificates = !!incoming.useSystemCertificates;
+      }
+      if (incoming.validateWithHomeAssistant !== undefined) {
+        this.validateWithHomeAssistant = !!incoming.validateWithHomeAssistant;
+      }
       if (incoming.devMockConnection !== undefined) {
         this.devMockConnection = !!incoming.devMockConnection;
       }

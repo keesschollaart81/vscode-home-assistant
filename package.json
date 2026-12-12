@@ -73,6 +73,11 @@
             "default": true,
             "description": "Enable automatic rendering of Home Assistant templates on hover. When enabled, templates will be rendered and displayed as previews when hovering over template values in YAML files."
           },
+          "vscode-ha-config.validateWithHomeAssistant": {
+            "type": "boolean",
+            "default": true,
+            "description": "Have the connected Home Assistant instance check the triggers, conditions and actions of automations, scripts and trigger-based template entities as you edit them, and show its errors in the editor. Blocks with !secret, !include or other tags, and blueprints, aren't checked."
+          },
           "vscode-ha-config.devMockConnection": {
             "type": "boolean",
             "default": false,
