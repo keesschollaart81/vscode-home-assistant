@@ -108,6 +108,8 @@ export async function activate(
             hostUrl: url || "",
             ignoreCertificates: !!config.get<boolean>("ignoreCertificates"),
             useSystemCertificates: config.get<boolean>("useSystemCertificates", true),
+            validateWithHomeAssistant: config.get<boolean>("validateWithHomeAssistant", true),
+            autoRenderTemplates: config.get<boolean>("autoRenderTemplates", true),
             devMockConnection: !!config.get<boolean>("devMockConnection"),
           }
         };

@@ -110,6 +110,8 @@ connection.onInitialize(async (params) => {
   haConnection.onConnectionEstablished = (info) => {
     console.log("Home Assistant connection established, notifying client");
     connection.sendNotification("ha_connected", info);
+    // Answers from an earlier connection, maybe to another instance, no longer apply
+    homeAsisstantLanguageService.resetHomeAssistantValidation();
     // Re-validate open documents now that registry data is available
     void (async () => {
       for (const d of documents.all()) {

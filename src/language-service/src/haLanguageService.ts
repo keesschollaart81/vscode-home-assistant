@@ -50,6 +50,9 @@ const VALIDATE_CONFIG_BATCH = 10;
 // How long to stop asking after Home Assistant refuses the command (a version without it, or
 // without the plural keys)
 const VALIDATE_CONFIG_RETRY_MS = 10 * 60 * 1000;
+// How long to wait for an answer: after that, the request counts as unanswered, so the
+// document's other diagnostics are still published
+const VALIDATE_CONFIG_TIMEOUT_MS = 10 * 1000;
 
 // The keys that hold an automation's or script's steps
 const STEP_BLOCK_KEYS = new Set(["action", "actions", "sequence"]);
@@ -75,6 +78,10 @@ export class HomeAssistantLanguageService {
     { time: number; result: Promise<ValidateConfigResult | undefined> }
   >();
   private validateConfigRefusedAt: number | undefined;
+  // Counts the connections to Home Assistant (see resetHomeAssistantValidation), so an answer
+  // to a request sent on an earlier one doesn't change the state kept for the current one
+  private validateConfigGeneration = 0;
+  private validateConfigTimeoutMs = VALIDATE_CONFIG_TIMEOUT_MS;
 
   constructor(
     private yamlLanguageService: LanguageService,
@@ -684,36 +691,69 @@ export class HomeAssistantLanguageService {
   };
 
   /**
+   * Forgets Home Assistant's answers and refusals, for a new connection: it may be to another
+   * instance, or the same one after an update, so earlier answers no longer apply. Answers to
+   * requests still on their way are ignored.
+   */
+  public resetHomeAssistantValidation(): void {
+    this.validateConfigGeneration++;
+    this.validateConfigCache.clear();
+    this.validateConfigRefusedAt = undefined;
+  }
+
+  /**
    * Home Assistant's answer for a request, reused while the same request comes again within
    * VALIDATE_CONFIG_CACHE_MS: an unchanged automation isn't sent again on every edit of the
-   * file. No answer (not connected) and refusals aren't kept.
+   * file. No answer (not connected, or none within VALIDATE_CONFIG_TIMEOUT_MS) and refusals
+   * aren't kept.
    */
   private validateConfigCached(
     request: ValidateConfigRequest,
   ): Promise<ValidateConfigResult | undefined> {
-    const key = JSON.stringify(request);
+    let key: string;
+    try {
+      key = JSON.stringify(request);
+    } catch (error) {
+      // A value that can't be sent, such as one that contains itself through a YAML alias
+      console.log("Home Assistant validation skipped for a block that can't be sent:", error);
+      return Promise.resolve(undefined);
+    }
     const now = Date.now();
     const cached = this.validateConfigCache.get(key);
     if (cached && now - cached.time < VALIDATE_CONFIG_CACHE_MS) {
       return cached.result;
     }
 
+    const generation = this.validateConfigGeneration;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        console.log("Home Assistant didn't answer the configuration check in time");
+        resolve(undefined);
+      }, this.validateConfigTimeoutMs);
+    });
     const entry = {
       time: now,
-      result: this.haConnection.validateConfig(request).then(
+      result: Promise.race([this.haConnection.validateConfig(request), timeout]).then(
         (result) => {
+          clearTimeout(timer);
           if (!result && this.validateConfigCache.get(key) === entry) {
             this.validateConfigCache.delete(key);
           }
           return result;
         },
         (error): undefined => {
+          clearTimeout(timer);
           if (this.validateConfigCache.get(key) === entry) {
             this.validateConfigCache.delete(key);
           }
-          // A version without the command, or without the plural keys: stop asking for a while
+          // A version without the command, or without the plural keys: stop asking for a
+          // while, unless the answer comes from an earlier connection
           const code = (error as { code?: unknown } | undefined)?.code;
-          if (code === "unknown_command" || code === "invalid_format") {
+          if (
+            (code === "unknown_command" || code === "invalid_format") &&
+            generation === this.validateConfigGeneration
+          ) {
             this.validateConfigRefusedAt = Date.now();
           }
           console.log("Home Assistant could not check the configuration:", error);

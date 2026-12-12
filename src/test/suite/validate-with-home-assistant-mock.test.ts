@@ -254,6 +254,107 @@ suite("Validate with Home Assistant", () => {
     assert.equal(requests.length, 2);
   });
 
+  test("publishes the other diagnostics when Home Assistant doesn't answer, and asks again later", async () => {
+    (languageService as any).validateConfigTimeoutMs = 20;
+    const text = "- triggers:\n    - trigger: homeassistant\n      event: start\n";
+    answer = () => new Promise(() => undefined); // never answers
+    assert.deepEqual(await errors(text), []);
+    // The unanswered request isn't kept, so the next check asks again
+    answer = async () => ({
+      triggers: invalid({ message: "Invalid trigger", path: [0] }),
+    });
+    assert.deepEqual(await errors(text), ["1:6-28 Invalid trigger"]);
+    assert.equal(requests.length, 2);
+  });
+
+  test("skips a block that refers to itself through an alias, and checks the others", async () => {
+    const text = [
+      "- triggers:",
+      "    - trigger: homeassistant",
+      "      event: start",
+      "  actions: &steps",
+      "    - variables:",
+      "        again: *steps",
+      "- triggers:",
+      "    - trigger: homeassistant",
+      "      event: shutdown",
+      "",
+    ].join("\n");
+    assert.deepEqual(await errors(text), []);
+    // The first automation can't be sent; the second is
+    assert.deepEqual(requests, [
+      { triggers: [{ trigger: "homeassistant", event: "shutdown" }] },
+    ]);
+  });
+
+  test("doesn't send a value an alias takes from a tagged one", async () => {
+    const text = [
+      "- triggers:",
+      "    - trigger: state",
+      "      entity_id: &door !secret door",
+      "  actions:",
+      "    - action: light.turn_on",
+      "      target:",
+      "        entity_id: *door",
+      "",
+    ].join("\n");
+    assert.deepEqual(await errors(text), []);
+    // Both blocks hold the secret (one through the alias), so nothing is sent
+    assert.deepEqual(requests, []);
+  });
+
+  test("checks an automation's other blocks when its triggers are included", async () => {
+    const text = [
+      "- triggers: !include triggers.yaml",
+      "  actions:",
+      "    - action: light.turn_on",
+      "",
+    ].join("\n");
+    await errors(text);
+    assert.deepEqual(requests, [{ actions: [{ action: "light.turn_on" }] }]);
+  });
+
+  test("forgets answers and refusals for a new connection", async () => {
+    const text = "- triggers:\n    - trigger: homeassistant\n      event: start\n";
+    answer = async () => {
+      throw { code: "unknown_command", message: "Unknown command." };
+    };
+    await errors(text);
+    // Refused: not asked again while connected to the same instance
+    await errors(text);
+    assert.equal(requests.length, 1);
+
+    languageService.resetHomeAssistantValidation();
+    answer = async () => ({ triggers: { valid: true, error: null, errors: [] } });
+    await errors(text);
+    await errors(text);
+    // Asked again after the reset, then answered from the cache
+    assert.equal(requests.length, 2);
+  });
+
+  test("ignores a refusal from before a new connection", async () => {
+    const text = "- triggers:\n    - trigger: homeassistant\n      event: start\n";
+    let refuse: () => void = () => undefined;
+    let asked: () => void = () => undefined;
+    const sent = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    answer = () =>
+      new Promise((_, reject) => {
+        refuse = () => reject({ code: "unknown_command", message: "Unknown command." });
+        asked();
+      });
+    const pending = errors(text);
+    // The request is on its way when the connection changes, and refused after that
+    await sent;
+    languageService.resetHomeAssistantValidation();
+    refuse();
+    await pending;
+    answer = async () => ({ triggers: { valid: true, error: null, errors: [] } });
+    await errors(text);
+    assert.equal(requests.length, 2);
+  });
+
   test("doesn't ask when the setting is off", async () => {
     configuration.validateWithHomeAssistant = false;
     assert.deepEqual(

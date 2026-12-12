@@ -1,5 +1,6 @@
 import {
   Document,
+  isAlias,
   isMap,
   isNode,
   isPair,
@@ -101,7 +102,11 @@ function blockGroup(node: YAMLMap, document: Document): ConfigBlockGroup | undef
 
   const triggers = keys.get("triggers") ?? keys.get("trigger");
   const sequence = keys.get("sequence");
-  const isAutomation = triggers !== undefined && looksLikeTriggers(triggers.value);
+  // Triggers with a tag (trigger: !include triggers.yaml) can't be looked at, but still make
+  // an automation: only that block is left out below, its conditions and actions are checked
+  const isAutomation =
+    triggers !== undefined &&
+    (looksLikeTriggers(triggers.value, document) || hasCustomTag(triggers.value, document));
   // A step's sequence (- sequence: [...]) is only ever inside an automation or script, which
   // is found first, so a map with a sequence list here is a script
   const isScript = !isAutomation && sequence !== undefined && isSeq(sequence.value);
@@ -121,7 +126,7 @@ function blockGroup(node: YAMLMap, document: Document): ConfigBlockGroup | undef
     }
     seen.add(kind);
     const { key, value } = entry;
-    if (!isNode(value) || !key.range || isEmpty(value) || hasCustomTag(value)) {
+    if (!isNode(value) || !key.range || isEmpty(value) || hasCustomTag(value, document)) {
       continue;
     }
     blocks.push({
@@ -137,9 +142,15 @@ function blockGroup(node: YAMLMap, document: Document): ConfigBlockGroup | undef
 }
 
 /** Whether value is a trigger, or a list of them: a map with a trigger or platform key */
-function looksLikeTriggers(value: unknown): boolean {
-  const first = isSeq(value) ? value.items[0] : value;
+function looksLikeTriggers(value: unknown, document: Document): boolean {
+  const resolved = resolveAlias(value, document);
+  const first = resolveAlias(isSeq(resolved) ? resolved.items[0] : resolved, document);
   return isMap(first) && (first.has("trigger") || first.has("platform"));
+}
+
+/** The node an alias (*name) points at, or node itself */
+function resolveAlias(node: unknown, document: Document): unknown {
+  return isAlias(node) ? node.resolve(document) : node;
 }
 
 function isEmpty(node: Node): boolean {
@@ -147,10 +158,22 @@ function isEmpty(node: Node): boolean {
     ((isSeq(node) || isMap(node)) && node.items.length === 0);
 }
 
-/** Whether node or anything in it has a custom tag (!secret ...), not a standard one (!!str) */
-function hasCustomTag(node: unknown): boolean {
+/**
+ * Whether node or anything in it has a custom tag (!secret ...), not a standard one (!!str).
+ * Aliases (*name) are followed, since toJS puts in the value they point at: an alias to
+ * `!secret door` would otherwise be sent as the text "door". Each node is looked at once, so
+ * an alias that contains itself ends.
+ */
+function hasCustomTag(node: unknown, document: Document, visited = new Set<unknown>()): boolean {
+  if (visited.has(node)) {
+    return false;
+  }
+  visited.add(node);
   if (isPair(node)) {
-    return hasCustomTag(node.key) || hasCustomTag(node.value);
+    return hasCustomTag(node.key, document, visited) || hasCustomTag(node.value, document, visited);
+  }
+  if (isAlias(node)) {
+    return hasCustomTag(node.resolve(document), document, visited);
   }
   if (!isNode(node)) {
     return false;
@@ -159,7 +182,7 @@ function hasCustomTag(node: unknown): boolean {
     return true;
   }
   if (isSeq(node) || isMap(node)) {
-    return (node.items as unknown[]).some(hasCustomTag);
+    return (node.items as unknown[]).some((item) => hasCustomTag(item, document, visited));
   }
   return false;
 }

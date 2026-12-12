@@ -91,9 +91,17 @@ export class ConfigurationService implements IConfigurationService {
       
       this.ignoreCertificates = !!incoming.ignoreCertificates;
       this.disableAutomaticFileAssociation = !!incoming.disableAutomaticFileAssociation;
-      this.autoRenderTemplates = incoming.autoRenderTemplates !== undefined ? !!incoming.autoRenderTemplates : true;
-      this.useSystemCertificates = incoming.useSystemCertificates !== undefined ? !!incoming.useSystemCertificates : true;
-      this.validateWithHomeAssistant = incoming.validateWithHomeAssistant !== undefined ? !!incoming.validateWithHomeAssistant : true;
+      // Kept as they are when an update leaves them out: the auth middleware sends only the
+      // credentials, which mustn't turn a setting the user switched off back on
+      if (incoming.autoRenderTemplates !== undefined) {
+        this.autoRenderTemplates = !!incoming.autoRenderTemplates;
+      }
+      if (incoming.useSystemCertificates !== undefined) {
+        this.useSystemCertificates = !!incoming.useSystemCertificates;
+      }
+      if (incoming.validateWithHomeAssistant !== undefined) {
+        this.validateWithHomeAssistant = !!incoming.validateWithHomeAssistant;
+      }
       if (incoming.devMockConnection !== undefined) {
         this.devMockConnection = !!incoming.devMockConnection;
       }
