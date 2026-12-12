@@ -197,6 +197,10 @@ class MockHaConnection implements IHaConnection {
   async resolveEntityCompletionDocumentation(_entityId: string): Promise<any> {
     return undefined;
   }
+
+  async validateConfig(): Promise<undefined> {
+    return undefined;
+  }
 }
 
 // Test suite for action validation

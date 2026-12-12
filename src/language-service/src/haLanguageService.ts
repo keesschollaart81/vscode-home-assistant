@@ -27,6 +27,8 @@ import { LabelCompletionContribution } from "./completionHelpers/labels";
 import {
   HaConnection,
   HassEntityRegistry,
+  ValidateConfigRequest,
+  ValidateConfigResult,
 } from "./home-assistant/haConnection";
 import { ServicesCompletionContribution } from "./completionHelpers/services";
 import { DomainCompletionContribution } from "./completionHelpers/domains";
@@ -38,6 +40,19 @@ import { Includetype } from "./haConfig/dto";
 import { IConfigurationService } from "./configuration";
 import { applyIgnoreDirectives } from "./utils/ignoreDirectives";
 import { findKeyValues, KeyValue } from "./utils/keyValues";
+import { findConfigBlocks, formatPath, locateError } from "./utils/configBlocks";
+
+// How long Home Assistant's answer for an automation or script is reused while it's unchanged,
+// how many answers are kept, and how many requests are sent at once
+const VALIDATE_CONFIG_CACHE_MS = 5 * 60 * 1000;
+const VALIDATE_CONFIG_CACHE_SIZE = 1000;
+const VALIDATE_CONFIG_BATCH = 10;
+// How long to stop asking after Home Assistant refuses the command (a version without it, or
+// without the plural keys)
+const VALIDATE_CONFIG_RETRY_MS = 10 * 60 * 1000;
+// How long to wait for an answer: after that, the request counts as unanswered, so the
+// document's other diagnostics are still published
+const VALIDATE_CONFIG_TIMEOUT_MS = 10 * 1000;
 
 // The keys that hold an automation's or script's steps
 const STEP_BLOCK_KEYS = new Set(["action", "actions", "sequence"]);
@@ -56,6 +71,17 @@ const NESTED_STEP_KEYS = new Set([
 export class HomeAssistantLanguageService {
   private templateCache = new Map<string, { value: string; timestamp: number }>();
   private readonly CACHE_DURATION = 30000; // 30 seconds
+
+  // Home Assistant's answers to validate_config, by request (see validateConfigCached)
+  private validateConfigCache = new Map<
+    string,
+    { time: number; result: Promise<ValidateConfigResult | undefined> }
+  >();
+  private validateConfigRefusedAt: number | undefined;
+  // Counts the connections to Home Assistant (see resetHomeAssistantValidation), so an answer
+  // to a request sent on an earlier one doesn't change the state kept for the current one
+  private validateConfigGeneration = 0;
+  private validateConfigTimeoutMs = VALIDATE_CONFIG_TIMEOUT_MS;
 
   constructor(
     private yamlLanguageService: LanguageService,
@@ -216,15 +242,27 @@ export class HomeAssistantLanguageService {
         await this.findAndApplySchemas();
       }
 
-      const diagnostics = await this.getDiagnostics(document);
-
-      this.sendDiagnostics(document.uri, diagnostics);
+      await this.publishDiagnostics(document);
     }, 600);
   };
 
   public onDocumentOpen = async (document: TextDocument): Promise<void> => {
-    const diagnostics = await this.getDiagnostics(document);
+    await this.publishDiagnostics(document);
+  };
 
+  /**
+   * Checks the document and publishes its diagnostics, unless it changed while it was being
+   * checked: then they belong to text that's gone, and the check of the newer text publishes.
+   * Checks can finish out of order (one waiting for Home Assistant can take up to
+   * VALIDATE_CONFIG_TIMEOUT_MS), and an older one must not replace a newer one's diagnostics.
+   * The open documents are updated in place, so their version is the one they have now.
+   */
+  public publishDiagnostics = async (document: TextDocument): Promise<void> => {
+    const version = document.version;
+    const diagnostics = await this.getDiagnostics(document);
+    if (document.version !== version) {
+      return;
+    }
     this.sendDiagnostics(document.uri, diagnostics);
   };
 
@@ -289,6 +327,9 @@ export class HomeAssistantLanguageService {
     // Add service validation diagnostics
     const actionValidationDiagnostics = await this.validateActionIds(document);
     diagnostics.push(...actionValidationDiagnostics);
+
+    // Add the errors Home Assistant finds in automations and scripts
+    diagnostics.push(...(await this.validateWithHomeAssistant(document)));
 
     // Drop diagnostics silenced by "# homeassistant:ignore" and similar comments
     return applyIgnoreDirectives(document, diagnostics);
@@ -588,6 +629,161 @@ export class HomeAssistantLanguageService {
       return [];
     }
   };
+
+  /**
+   * Has the connected Home Assistant check the triggers, conditions and actions of each
+   * automation, script and trigger-based template entity in the document (see
+   * findConfigBlocks), and returns its errors at their place in the document. Home Assistant
+   * knows every trigger, condition and action it has, its integrations' included, so this
+   * finds what the schema can't know about, and doesn't report what a newer version allows.
+   */
+  private validateWithHomeAssistant = async (document: TextDocument): Promise<Diagnostic[]> => {
+    if (
+      !this.configurationService.validateWithHomeAssistant ||
+      !this.configurationService.isConfigured ||
+      (this.validateConfigRefusedAt !== undefined &&
+        Date.now() - this.validateConfigRefusedAt < VALIDATE_CONFIG_RETRY_MS)
+    ) {
+      return [];
+    }
+
+    const text = document.getText();
+    let groups;
+    try {
+      groups = findConfigBlocks(text);
+    } catch (error) {
+      console.log("Home Assistant validation skipped, the YAML could not be read:", error);
+      return [];
+    }
+
+    const diagnostics: Diagnostic[] = [];
+    // A few at a time, so a large automations.yaml doesn't send hundreds of requests at once
+    for (let i = 0; i < groups.length; i += VALIDATE_CONFIG_BATCH) {
+      await Promise.all(
+        groups.slice(i, i + VALIDATE_CONFIG_BATCH).map(async (group) => {
+          const request: ValidateConfigRequest = {};
+          for (const block of group.blocks) {
+            request[block.kind] = block.value;
+          }
+          const result = await this.validateConfigCached(request);
+          if (!result) {
+            return;
+          }
+          for (const block of group.blocks) {
+            const blockResult = result[block.kind];
+            if (!blockResult || blockResult.valid) {
+              continue;
+            }
+            // Versions before the errors were collected give only the first, without a path
+            const errors = blockResult.errors?.length
+              ? blockResult.errors
+              : [{ message: blockResult.error ?? "Invalid", path: [], code: null }];
+            for (const error of errors) {
+              const { start, end, missing } = locateError(text, block, error.path ?? [], {
+                // A key that isn't allowed is shown at the key, not at its value
+                atKey: error.code === "extra_keys_not_allowed",
+              });
+              diagnostics.push({
+                severity: 1, // Error: Home Assistant won't load it
+                range: Range.create(document.positionAt(start), document.positionAt(end)),
+                // Shown where the path stops in the document, so say what it points at past
+                // there, such as the required key that's missing
+                message: missing.length > 0
+                  ? `${error.message}: ${formatPath(missing)}`
+                  : error.message,
+                source: "home-assistant",
+                code: "invalid-config",
+              });
+            }
+          }
+        }),
+      );
+    }
+    return diagnostics;
+  };
+
+  /**
+   * Forgets Home Assistant's answers and refusals, for a new connection: it may be to another
+   * instance, or the same one after an update, so earlier answers no longer apply. Answers to
+   * requests still on their way are ignored.
+   */
+  public resetHomeAssistantValidation(): void {
+    this.validateConfigGeneration++;
+    this.validateConfigCache.clear();
+    this.validateConfigRefusedAt = undefined;
+  }
+
+  /**
+   * Home Assistant's answer for a request, reused while the same request comes again within
+   * VALIDATE_CONFIG_CACHE_MS: an unchanged automation isn't sent again on every edit of the
+   * file. No answer (not connected, or none within VALIDATE_CONFIG_TIMEOUT_MS) and refusals
+   * aren't kept.
+   */
+  private validateConfigCached(
+    request: ValidateConfigRequest,
+  ): Promise<ValidateConfigResult | undefined> {
+    let key: string;
+    try {
+      key = JSON.stringify(request);
+    } catch (error) {
+      // A value that can't be sent, such as one that contains itself through a YAML alias
+      console.log("Home Assistant validation skipped for a block that can't be sent:", error);
+      return Promise.resolve(undefined);
+    }
+    const now = Date.now();
+    const cached = this.validateConfigCache.get(key);
+    if (cached && now - cached.time < VALIDATE_CONFIG_CACHE_MS) {
+      return cached.result;
+    }
+
+    const generation = this.validateConfigGeneration;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        console.log("Home Assistant didn't answer the configuration check in time");
+        resolve(undefined);
+      }, this.validateConfigTimeoutMs);
+    });
+    const entry = {
+      time: now,
+      result: Promise.race([this.haConnection.validateConfig(request), timeout]).then(
+        (result) => {
+          clearTimeout(timer);
+          if (!result && this.validateConfigCache.get(key) === entry) {
+            this.validateConfigCache.delete(key);
+          }
+          return result;
+        },
+        (error): undefined => {
+          clearTimeout(timer);
+          if (this.validateConfigCache.get(key) === entry) {
+            this.validateConfigCache.delete(key);
+          }
+          // A version without the command, or without the plural keys: stop asking for a
+          // while, unless the answer comes from an earlier connection
+          const code = (error as { code?: unknown } | undefined)?.code;
+          if (
+            (code === "unknown_command" || code === "invalid_format") &&
+            generation === this.validateConfigGeneration
+          ) {
+            this.validateConfigRefusedAt = Date.now();
+          }
+          console.log("Home Assistant could not check the configuration:", error);
+          return undefined;
+        },
+      ),
+    };
+    // Kept in the order they were asked for, so the oldest is the first to go
+    this.validateConfigCache.delete(key);
+    this.validateConfigCache.set(key, entry);
+    if (this.validateConfigCache.size > VALIDATE_CONFIG_CACHE_SIZE) {
+      const oldest = this.validateConfigCache.keys().next().value;
+      if (oldest !== undefined) {
+        this.validateConfigCache.delete(oldest);
+      }
+    }
+    return entry.result;
+  }
 
   public onDocumentSymbol = (document: TextDocument): SymbolInformation[] => {
     if (!document) {
