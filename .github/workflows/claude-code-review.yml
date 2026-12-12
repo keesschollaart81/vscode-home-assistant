@@ -1,37 +1,79 @@
 name: Claude Code Review
 
+# CodeRabbit reviews pull requests. Claude reviews one only when CodeRabbit won't because its
+# free review limit is used up, so each PR still gets a review without paying for two. Drafts
+# aren't reviewed by either; marking one ready for review runs this again.
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
-    # Optional: Only run on specific file changes
-    # paths:
-    #   - "src/**/*.ts"
-    #   - "src/**/*.tsx"
-    #   - "src/**/*.js"
-    #   - "src/**/*.jsx"
+
+# A newer push to the same PR replaces a run that's still waiting for CodeRabbit
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   claude-review:
-    # Optional: Filter by PR author
-    # if: |
-    #   github.event.pull_request.user.login == 'external-contributor' ||
-    #   github.event.pull_request.user.login == 'new-developer' ||
-    #   github.event.pull_request.author_association == 'FIRST_TIME_CONTRIBUTOR'
+    if: ${{ !github.event.pull_request.draft }}
 
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
       issues: read
+      checks: read
       id-token: write
 
     steps:
+      # CodeRabbit puts a "CodeRabbit" check run on the PR's commit:
+      #   completed, neutral, "Review rate limited": it won't review this commit. Claude does.
+      #   completed, skipped, "Review skipped: bot user ...": a bot's PR (Dependabot). No review.
+      #   in progress, or completed with success: CodeRabbit is reviewing it. No review.
+      # A rate-limited or skipped check is created already completed, a few minutes after the
+      # push. If no check appears within 15 minutes, CodeRabbit is left to it: it doesn't
+      # always put a check on later commits it reviews.
+      - name: Wait for CodeRabbit to take or refuse the review
+        id: coderabbit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          deadline=$(( $(date +%s) + 15 * 60 ))
+          while :; do
+            decision=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" --jq '
+              [.check_runs[] | select(.app.slug == "coderabbitai")] | sort_by(.started_at) | last
+              | if . == null then "none"
+                elif .status == "completed" and .conclusion == "neutral"
+                  and ((.output.title // "") | test("rate limit"; "i")) then "refused"
+                else "taken: \(.status) \(.conclusion // "") \(.output.title // "")"
+                end')
+            if [ "$decision" = "refused" ]; then
+              echo "CodeRabbit's review limit is reached for $SHA: Claude reviews it."
+              echo "review=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$decision" != "none" ]; then
+              echo "CodeRabbit has this commit ($decision): no Claude review."
+              echo "review=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "No CodeRabbit check on $SHA after 15 minutes: no Claude review."
+              echo "review=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 20
+          done
+
       - name: Checkout repository
+        if: steps.coderabbit.outputs.review == 'true'
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
       - name: Run Claude Code Review
+        if: steps.coderabbit.outputs.review == 'true'
         id: claude-review
         uses: anthropics/claude-code-action@v1
         with:
@@ -42,4 +84,3 @@ jobs:
           claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
-
