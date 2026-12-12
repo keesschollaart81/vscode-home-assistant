@@ -28,11 +28,41 @@ export class HomeAssistantConfiguration {
     return allFiles;
   };
 
+  /**
+   * Files that changed while not part of the configuration and that a
+   * rediscovery has already been asked for. A file outside the include graph
+   * (an untracked copy, a file in another folder) stays unknown after
+   * rediscovery, so without this every edit of it would rediscover again.
+   */
+  private unknownFilesChecked = new Set<string>();
+
   public updateFile = async (uri: string): Promise<FileUpdateResult> => {
-    const filename = this.fileAccessor.fromUriToLocalPath(uri);
+    if (!uri.startsWith("file:")) {
+      // Unsaved (untitled:) and other non-file documents have no place in
+      // the include graph, so there is nothing to discover for them.
+      return {
+        isValidYaml: true,
+        newFilesFound: false,
+      };
+    }
+
+    const filename = this.toKnownFilename(
+      this.fileAccessor.fromUriToLocalPath(uri),
+    );
 
     let ourFile = this.files[filename];
     if (!ourFile) {
+      // A file we do not know may be new in an included folder: rediscover
+      // once. If it is still unknown afterwards it is not part of the
+      // configuration, and only an edit to a known file (adding an include)
+      // or a save can change that.
+      if (this.unknownFilesChecked.has(filename)) {
+        return {
+          isValidYaml: true,
+          newFilesFound: false,
+        };
+      }
+      this.unknownFilesChecked.add(filename);
       return {
         isValidYaml: true,
         newFilesFound: true,
@@ -74,9 +104,27 @@ export class HomeAssistantConfiguration {
     };
   };
 
+  /**
+   * Included files are keyed with forward slashes, but a local path on
+   * Windows has backslashes: use whichever spelling the collection knows.
+   */
+  private toKnownFilename = (filename: string): string => {
+    if (this.files[filename]) {
+      return filename;
+    }
+    const withSlashes = filename.replace(/\\/g, "/");
+    return this.files[withSlashes] ? withSlashes : filename;
+  };
+
   public removeFile = (uri: string): void => {
-    const filename = this.fileAccessor.fromUriToLocalPath(uri);
+    if (!uri.startsWith("file:")) {
+      return;
+    }
+    const filename = this.toKnownFilename(
+      this.fileAccessor.fromUriToLocalPath(uri),
+    );
     delete this.files[filename];
+    this.unknownFilesChecked.delete(filename);
   };
 
   public getIncludes = async (): Promise<IncludeReferences> => {
@@ -221,8 +269,10 @@ export class HomeAssistantConfiguration {
       }
       results.push(this.discoverCore(filenameKey, include.path, files));
     }
-    const fileCollections: FilesCollection[] = await Promise.all(results);
-    return fileCollections[fileCollections.length - 1];
+    // Every call adds to the same collection, so return that one: the last
+    // include's result is undefined when that file includes nothing itself.
+    await Promise.all(results);
+    return files;
   };
 }
 
