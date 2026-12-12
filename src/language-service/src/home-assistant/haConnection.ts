@@ -212,6 +212,8 @@ export class HaConnection implements IHaConnection {
   // one to run after it for the updates that came meanwhile
   private configUpdateRunning: Promise<void> | undefined;
   private configUpdateQueued: Promise<void> | undefined;
+  // How long an attempt to connect may take (see openConnectionWithTimeLimit)
+  private connectTimeoutMs = 15 * 1000;
 
   // The agent of the REST calls, made for the current certificate settings (see getHttpsAgent)
   private httpsAgent: https.Agent | undefined;
@@ -317,14 +319,59 @@ export class HaConnection implements IHaConnection {
   }
 
   /**
-   * Opens the WebSocket. Its own method so tests can stand in for Home Assistant.
+   * Opens the WebSocket, closing it if signal aborts before it's authenticated. Its own method
+   * so tests can stand in for Home Assistant.
    */
-  private openConnection(auth: HaAuth): Promise<Connection> {
+  private openConnection(auth: HaAuth, signal: AbortSignal): Promise<Connection> {
     return haCreateConnection({
       auth,
       createSocket: async () =>
-        createSocket(auth, this.configurationService.ignoreCertificates),
+        createSocket(auth, this.configurationService.ignoreCertificates, signal),
     });
+  }
+
+  /**
+   * Opens the connection, giving up after connectTimeoutMs. A server that accepts the
+   * WebSocket but never finishes authenticating would otherwise keep the attempt, and the
+   * configuration updates queued behind it (see notifyConfigUpdate), waiting for ever. On
+   * giving up, the socket is closed, and a connection that still comes later is closed too.
+   */
+  private openConnectionWithTimeLimit(auth: HaAuth): Promise<Connection> {
+    const abort = new AbortController();
+    const opening = this.openConnection(auth, abort.signal);
+    let timer: NodeJS.Timeout | undefined;
+    const timeLimit = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        // Not used, so not kept open, if it connects after all
+        opening.then(
+          (late): void => late.close(),
+          (): void => undefined,
+        );
+        reject(
+          new Error(
+            `Home Assistant didn't finish connecting within ${this.connectTimeoutMs / 1000} seconds`,
+          ),
+        );
+      }, this.connectTimeoutMs);
+    });
+    return Promise.race([opening, timeLimit]).finally(() => clearTimeout(timer));
+  }
+
+  /**
+   * Connects for a caller that needs the connection, such as a registry lookup, and says if
+   * there is one. When the attempt it waited for was superseded by a change of the settings,
+   * it waits for the attempt that replaced it, so the caller doesn't keep the outcome of the
+   * superseded one: a cached lookup would otherwise fail until the next change.
+   */
+  private async connectForCaller(): Promise<boolean> {
+    for (;;) {
+      const generation = this.connectGeneration;
+      await this.createConnection();
+      if (this.connection !== undefined || generation === this.connectGeneration) {
+        return this.connection !== undefined;
+      }
+    }
   }
 
   private async connect(generation: number): Promise<void> {
@@ -416,7 +463,7 @@ export class HaConnection implements IHaConnection {
       console.log("Connecting to Home Assistant...");
       console.log(`Using WebSocket URL: ${auth.wsUrl}`);
       
-      connection = await this.openConnection(auth);
+      connection = await this.openConnectionWithTimeLimit(auth);
       if (generation !== this.connectGeneration) {
         // Disconnected while it connected, for a change of the settings or to shut down: a
         // later attempt, if any, makes the connection to keep
@@ -679,7 +726,7 @@ export class HaConnection implements IHaConnection {
       return this.hassAreas;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassAreas = new Promise<HassAreas>(
       // eslint-disable-next-line no-async-promise-executor
@@ -747,7 +794,7 @@ export class HaConnection implements IHaConnection {
       return this.hassFloors;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassFloors = new Promise<HassFloors>(
       // eslint-disable-next-line no-async-promise-executor
@@ -808,7 +855,7 @@ export class HaConnection implements IHaConnection {
       return this.hassDevices;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassDevices = new Promise<HassDevices>(
       // eslint-disable-next-line no-async-promise-executor
@@ -906,7 +953,7 @@ export class HaConnection implements IHaConnection {
       return this.hassEntities;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassEntities = new Promise<HassEntities>(
       // eslint-disable-next-line no-async-promise-executor
@@ -961,7 +1008,7 @@ export class HaConnection implements IHaConnection {
       return this.hassEntityRegistry;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
     const connection = this.connection;
     if (!connection) {
       throw new Error("Not connected to Home Assistant");
@@ -1016,7 +1063,7 @@ export class HaConnection implements IHaConnection {
       return this.hassLabels;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassLabels = new Promise<HassLabels>(
       // eslint-disable-next-line no-async-promise-executor
@@ -1381,7 +1428,7 @@ export class HaConnection implements IHaConnection {
     if (this.configurationService.devMockConnection) {
       return undefined;
     }
-    await this.createConnection();
+    await this.connectForCaller();
     if (!this.connection) {
       return undefined;
     }
@@ -1407,7 +1454,7 @@ export class HaConnection implements IHaConnection {
       return this.hassServices;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassServices = new Promise<HassServices>(
       // eslint-disable-next-line no-async-promise-executor

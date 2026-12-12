@@ -22,9 +22,15 @@ interface HaWebSocket extends WebSocket {
   haVersion: string;
 }
 
+/**
+ * Opens and authenticates the WebSocket, trying up to 3 more times when it fails. When signal
+ * aborts (the caller stopped waiting, see HaConnection.connect), the socket is closed, no
+ * further tries are made, and the promise rejects with ERR_CANNOT_CONNECT.
+ */
 export function createSocket(
   auth: Auth & { hassUrl?: string },
   ignoreCertificates: boolean,
+  signal?: AbortSignal,
 ): Promise<any> {
   // Convert from http:// -> ws://, https:// -> wss://
   const url = auth.wsUrl;
@@ -44,6 +50,10 @@ export function createSocket(
     promResolve: (socket: any) => void,
     promReject: (err: number) => void,
   ) {
+    if (signal?.aborted) {
+      promReject(ERR_CANNOT_CONNECT);
+      return;
+    }
     console.log(
       `[Auth Phase] Connecting to Home Assistant... Tries left: ${triesLeft}`,
       url,
@@ -62,6 +72,15 @@ export function createSocket(
       socket.removeEventListener("message", handleMessage);
       socket.removeEventListener("close", closeMessage);
       socket.removeEventListener("error", errorMessage);
+      signal?.removeEventListener("abort", abort);
+    };
+
+    // The caller stopped waiting: close this socket, which may be open but never authenticated
+    const abort = () => {
+      console.log("[Auth phase] Connection attempt abandoned, closing the socket");
+      removeAllListeners();
+      socket.close();
+      promReject(ERR_CANNOT_CONNECT);
     };
 
     const closeMessage = (ev: {
@@ -238,6 +257,7 @@ export function createSocket(
     socket.addEventListener("message", handleMessage);
     socket.addEventListener("close", closeMessage);
     socket.addEventListener("error", errorMessage);
+    signal?.addEventListener("abort", abort);
   }
 
   return new Promise((resolve, reject) => connect(3, resolve, reject));

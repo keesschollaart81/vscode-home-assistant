@@ -10,6 +10,7 @@ suite("Home Assistant connection, one at a time", () => {
     closed: boolean;
     close: () => void;
     addEventListener: () => void;
+    sendMessagePromise: () => Promise<unknown[]>;
   }
 
   // An HaConnection whose WebSockets are fake: each open waits until the test settles it with
@@ -27,14 +28,16 @@ suite("Home Assistant connection, one at a time", () => {
     const pending: {
       succeed: () => void;
       fail: (error: unknown) => void;
+      signal: AbortSignal;
     }[] = [];
     const opened: FakeConnection[] = [];
     const state = { inFlight: 0, maxInFlight: 0 };
-    (connection as any).openConnection = (): Promise<FakeConnection> =>
+    (connection as any).openConnection = (_auth: unknown, signal: AbortSignal): Promise<FakeConnection> =>
       new Promise((resolve, reject) => {
         state.inFlight++;
         state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
         pending.push({
+          signal,
           succeed: () => {
             state.inFlight--;
             const fake: FakeConnection = {
@@ -44,6 +47,8 @@ suite("Home Assistant connection, one at a time", () => {
                 fake.closed = true;
               },
               addEventListener: (): void => undefined,
+              // Every registry lookup is answered with an empty list
+              sendMessagePromise: async (): Promise<unknown[]> => [],
             };
             opened.push(fake);
             resolve(fake);
@@ -168,5 +173,55 @@ suite("Home Assistant connection, one at a time", () => {
     assert.equal(failures, 0);
     assert.deepEqual(c.open(), [c.live()]);
     assert.equal(c.live()?.id, 1);
+  });
+
+  test("gives up on an attempt that never finishes, so the next update can connect", async () => {
+    const c = haConnection();
+    (c.connection as any).connectTimeoutMs = 20;
+
+    // A server that accepts the WebSocket but never finishes authenticating
+    const first = c.connection.notifyConfigUpdate();
+    await settle();
+    c.configuration.url = "https://other.local:8123";
+    const second = c.connection.notifyConfigUpdate();
+
+    // The first update gives up after the time limit, so the second runs
+    await first;
+    assert.equal(c.pending[0].signal.aborted, true);
+    await settle();
+    assert.equal(c.pending.length, 2);
+    c.pending[1].succeed();
+    await second;
+    assert.equal((c.connection as any).lastSuccessfulConfig.url, "https://other.local:8123");
+
+    // The abandoned attempt connects after all: that connection is closed, not used
+    c.pending[0].succeed();
+    await settle();
+    assert.equal(c.opened.length, 2);
+    assert.equal(c.opened[1].closed, true);
+    assert.deepEqual(c.open(), [c.live()]);
+  });
+
+  test("a lookup waiting for a superseded attempt waits for its replacement", async () => {
+    const c = haConnection();
+
+    const startup = c.connection.tryConnect();
+    await settle();
+    // An area lookup waits for the startup attempt
+    const areas = (c.connection as any).getHassAreas();
+    await settle();
+    c.configuration.token = "new-token";
+    const update = c.connection.notifyConfigUpdate();
+    await settle();
+
+    // The startup attempt, now superseded, fails before its replacement connects
+    c.pending[0].fail(new Error("connection refused"));
+    await settle();
+    c.pending[1].succeed();
+    await Promise.all([startup, update]);
+
+    // The lookup followed the replacement, instead of keeping a failed result in the cache
+    assert.deepEqual(await areas, {});
+    assert.deepEqual(await (c.connection as any).hassAreas, {});
   });
 });
