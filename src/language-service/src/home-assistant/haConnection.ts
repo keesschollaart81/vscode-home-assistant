@@ -202,6 +202,19 @@ export class HaConnection implements IHaConnection {
   // Track the last entity count to avoid logging duplicate messages
   private lastEntityCount: number | undefined;
 
+  // Counts disconnects: an attempt to connect started before the latest one is superseded, and
+  // closes the connection it makes instead of keeping it
+  private connectGeneration = 0;
+  // The attempt to connect under way, if any, for callers to wait for (see createConnection)
+  private connecting: { generation: number; promise: Promise<void> } | undefined;
+
+  // Configuration updates run one at a time (see notifyConfigUpdate): the one running, and the
+  // one to run after it for the updates that came meanwhile
+  private configUpdateRunning: Promise<void> | undefined;
+  private configUpdateQueued: Promise<void> | undefined;
+  // How long an attempt to connect may take (see openConnectionWithTimeLimit)
+  private connectTimeoutMs = 15 * 1000;
+
   // The agent of the REST calls, made for the current certificate settings (see getHttpsAgent)
   private httpsAgent: https.Agent | undefined;
 
@@ -289,6 +302,90 @@ export class HaConnection implements IHaConnection {
       return;
     }
 
+    // One attempt at a time: callers that come while one is under way wait for it, unless
+    // it's for settings that have changed since (see connectGeneration)
+    if (this.connecting?.generation === this.connectGeneration) {
+      console.log("A connection to Home Assistant is already being made, waiting for it");
+      return this.connecting.promise;
+    }
+    const generation = this.connectGeneration;
+    const promise = this.connect(generation).finally(() => {
+      if (this.connecting?.promise === promise) {
+        this.connecting = undefined;
+      }
+    });
+    this.connecting = { generation, promise };
+    return promise;
+  }
+
+  /**
+   * Opens the WebSocket, closing it if signal aborts before it's authenticated. Its own method
+   * so tests can stand in for Home Assistant.
+   */
+  private openConnection(auth: HaAuth, signal: AbortSignal): Promise<Connection> {
+    return haCreateConnection({
+      auth,
+      createSocket: async () =>
+        createSocket(auth, this.configurationService.ignoreCertificates, signal),
+    });
+  }
+
+  /**
+   * Opens the connection, giving up after connectTimeoutMs. A server that accepts the
+   * WebSocket but never finishes authenticating would otherwise keep the attempt, and the
+   * configuration updates queued behind it (see notifyConfigUpdate), waiting for ever. On
+   * giving up, the socket is closed, and a connection that still comes later is closed too.
+   */
+  private openConnectionWithTimeLimit(auth: HaAuth): Promise<Connection> {
+    const abort = new AbortController();
+    const opening = this.openConnection(auth, abort.signal);
+    let timer: NodeJS.Timeout | undefined;
+    const timeLimit = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        // Not used, so not kept open, if it connects after all
+        opening.then(
+          (late): void => late.close(),
+          (): void => undefined,
+        );
+        reject(
+          new Error(
+            `Home Assistant didn't finish connecting within ${this.connectTimeoutMs / 1000} seconds`,
+          ),
+        );
+      }, this.connectTimeoutMs);
+    });
+    return Promise.race([opening, timeLimit]).finally(() => clearTimeout(timer));
+  }
+
+  /**
+   * Connects for a caller that needs the connection, such as a registry lookup, and says if
+   * there is one. When the attempt it waited for was superseded by a change of the settings,
+   * it waits for the attempt that replaced it, so the caller doesn't keep the outcome of the
+   * superseded one: a cached lookup would otherwise fail until the next change.
+   */
+  private async connectForCaller(): Promise<boolean> {
+    for (;;) {
+      const generation = this.connectGeneration;
+      await this.createConnection();
+      if (this.connection !== undefined || generation === this.connectGeneration) {
+        return this.connection !== undefined;
+      }
+    }
+  }
+
+  private async connect(generation: number): Promise<void> {
+    // The settings this attempt uses, stored as the last that worked if it succeeds: read now,
+    // as they may change while it connects
+    const attemptConfig = {
+      token: this.configurationService.token,
+      url: this.configurationService.url,
+      ignoreCertificates: this.configurationService.ignoreCertificates,
+      useSystemCertificates: this.configurationService.useSystemCertificates,
+      // Stored too, or it always differs from the setting and every change reconnects
+      devMockConnection: this.configurationService.devMockConnection,
+    };
+
     this.applyCertificateSettings();
 
     // Log connection details before creating auth
@@ -349,6 +446,7 @@ export class HaConnection implements IHaConnection {
       hassUrl: hassUrl,
     } as AuthData);
 
+    let connection: Connection;
     try {
       // Validate required connection params before attempting connection
       if (!auth.wsUrl) {
@@ -365,22 +463,19 @@ export class HaConnection implements IHaConnection {
       console.log("Connecting to Home Assistant...");
       console.log(`Using WebSocket URL: ${auth.wsUrl}`);
       
-      this.connection = await haCreateConnection({
-        auth,
-        createSocket: async () =>
-          createSocket(auth, this.configurationService.ignoreCertificates),
-      });
+      connection = await this.openConnectionWithTimeLimit(auth);
+      if (generation !== this.connectGeneration) {
+        // Disconnected while it connected, for a change of the settings or to shut down: a
+        // later attempt, if any, makes the connection to keep
+        console.log("Closing a connection to Home Assistant that was superseded while it connected");
+        connection.close();
+        return;
+      }
+      this.connection = connection;
       console.log("Connected to Home Assistant");
-      
+
       // Store successful connection configuration
-      this.lastSuccessfulConfig = {
-        token: this.configurationService.token,
-        url: this.configurationService.url,
-        ignoreCertificates: this.configurationService.ignoreCertificates,
-        useSystemCertificates: this.configurationService.useSystemCertificates,
-        // Stored too, or it always differs from the setting and every change reconnects
-        devMockConnection: this.configurationService.devMockConnection,
-      };
+      this.lastSuccessfulConfig = attemptConfig;
       console.log("Stored successful connection configuration for future reference");
       
       // Notify about successful connection
@@ -409,8 +504,14 @@ export class HaConnection implements IHaConnection {
         }
       }
     } catch (error) {
+      if (generation !== this.connectGeneration) {
+        // Not the current attempt: its failure is no news, and it mustn't clear a connection
+        // a later attempt made
+        console.log("A superseded attempt to connect to Home Assistant failed:", error);
+        return;
+      }
       console.error("Failed to connect to Home Assistant:", error);
-      
+
       // Notify about connection failure
       if (this.onConnectionFailed) {
         let errorMessage = "Unknown error";
@@ -430,21 +531,21 @@ export class HaConnection implements IHaConnection {
       throw error;
     }
 
-    this.connection.addEventListener("ready", () => {
+    connection.addEventListener("ready", () => {
       console.log("(re-)connected to Home Assistant");
       if (this.onConnectionEstablished) {
         this.onConnectionEstablished({ name: "Home Assistant", version: "1.0" });
       }
     });
 
-    this.connection.addEventListener("disconnected", () => {
+    connection.addEventListener("disconnected", () => {
       console.warn("Lost connection with Home Assistant");
       // Registry changes made while disconnected send no event, and the subscription is
       // restored on reconnect without one, so fetch the registry again after reconnecting
       this.hassEntityRegistry = undefined as any;
     });
 
-    this.connection.addEventListener("reconnect-error", (data) => {
+    connection.addEventListener("reconnect-error", (data) => {
       console.error("Reconnect error with Home Assistant", data);
       if (this.onConnectionFailed) {
         this.onConnectionFailed("Reconnect error");
@@ -514,7 +615,37 @@ export class HaConnection implements IHaConnection {
     console.error(message);
   };
 
-  public notifyConfigUpdate = async (): Promise<void> => {
+  /**
+   * Reconnects if the settings changed, or if not connected. Updates run one at a time, and
+   * those that come while one runs share one run after it, which reads the settings as they
+   * are then: the last settings win, with one connection.
+   */
+  public notifyConfigUpdate = (): Promise<void> => {
+    if (!this.configUpdateRunning) {
+      return this.startConfigUpdate();
+    }
+    if (!this.configUpdateQueued) {
+      console.log("Configuration update detected while another is applied, applying it after");
+      const next = (): Promise<void> => {
+        this.configUpdateQueued = undefined;
+        return this.startConfigUpdate();
+      };
+      this.configUpdateQueued = this.configUpdateRunning.then(next, next);
+    }
+    return this.configUpdateQueued;
+  };
+
+  private startConfigUpdate(): Promise<void> {
+    const run = this.applyConfigUpdate().finally(() => {
+      if (this.configUpdateRunning === run) {
+        this.configUpdateRunning = undefined;
+      }
+    });
+    this.configUpdateRunning = run;
+    return run;
+  }
+
+  private applyConfigUpdate = async (): Promise<void> => {
     console.log("Configuration update detected, checking if reconnection is needed...");
 
     if (this.configurationService.devMockConnection) {
@@ -595,7 +726,7 @@ export class HaConnection implements IHaConnection {
       return this.hassAreas;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassAreas = new Promise<HassAreas>(
       // eslint-disable-next-line no-async-promise-executor
@@ -663,7 +794,7 @@ export class HaConnection implements IHaConnection {
       return this.hassFloors;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassFloors = new Promise<HassFloors>(
       // eslint-disable-next-line no-async-promise-executor
@@ -724,7 +855,7 @@ export class HaConnection implements IHaConnection {
       return this.hassDevices;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassDevices = new Promise<HassDevices>(
       // eslint-disable-next-line no-async-promise-executor
@@ -822,7 +953,7 @@ export class HaConnection implements IHaConnection {
       return this.hassEntities;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassEntities = new Promise<HassEntities>(
       // eslint-disable-next-line no-async-promise-executor
@@ -877,7 +1008,7 @@ export class HaConnection implements IHaConnection {
       return this.hassEntityRegistry;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
     const connection = this.connection;
     if (!connection) {
       throw new Error("Not connected to Home Assistant");
@@ -932,7 +1063,7 @@ export class HaConnection implements IHaConnection {
       return this.hassLabels;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassLabels = new Promise<HassLabels>(
       // eslint-disable-next-line no-async-promise-executor
@@ -1297,7 +1428,7 @@ export class HaConnection implements IHaConnection {
     if (this.configurationService.devMockConnection) {
       return undefined;
     }
-    await this.createConnection();
+    await this.connectForCaller();
     if (!this.connection) {
       return undefined;
     }
@@ -1323,7 +1454,7 @@ export class HaConnection implements IHaConnection {
       return this.hassServices;
     }
 
-    await this.createConnection();
+    await this.connectForCaller();
 
     this.hassServices = new Promise<HassServices>(
       // eslint-disable-next-line no-async-promise-executor
@@ -1406,6 +1537,9 @@ export class HaConnection implements IHaConnection {
   }
 
   public disconnect(): void {
+    // Supersedes an attempt to connect under way, connected or not: the connection it makes
+    // would be for settings from before this
+    this.connectGeneration++;
     if (!this.connection) {
       return;
     }
