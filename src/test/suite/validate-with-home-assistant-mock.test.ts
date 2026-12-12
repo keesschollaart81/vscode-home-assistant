@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { TextDocument } from "vscode-languageserver-textdocument";
+import { Diagnostic } from "vscode-languageserver-protocol";
 import { getLanguageService } from "yaml-language-server/out/src/languageservice/yamlLanguageService";
 import { HomeAssistantLanguageService } from "../../language-service/src/haLanguageService";
 import { SchemaServiceForIncludes } from "../../language-service/src/schemas/schemaService";
@@ -34,9 +35,12 @@ suite("Validate with Home Assistant", () => {
   // What the mock Home Assistant answers to a request
   let answer: (request: ValidateConfigRequest) => Promise<ValidateConfigResult | undefined>;
   let configuration: { isConfigured: boolean; validateWithHomeAssistant: boolean };
+  // The diagnostics the language service publishes, as Home Assistant's messages
+  let published: string[][];
 
   setup(async () => {
     requests = [];
+    published = [];
     answer = async () => ({});
     configuration = { isConfigured: true, validateWithHomeAssistant: true };
     const connection = {
@@ -63,7 +67,13 @@ suite("Validate with Home Assistant", () => {
       connection as any,
       [],
       await SchemaServiceForIncludes.create(),
-      () => undefined,
+      (_uri: string, diagnostics: Diagnostic[]) => {
+        published.push(
+          diagnostics
+            .filter((d) => d.code === "invalid-config")
+            .map((d) => (typeof d.message === "string" ? d.message : d.message.value)),
+        );
+      },
       () => undefined,
       configuration as any,
     );
@@ -353,6 +363,45 @@ suite("Validate with Home Assistant", () => {
     answer = async () => ({ triggers: { valid: true, error: null, errors: [] } });
     await errors(text);
     assert.equal(requests.length, 2);
+  });
+
+  test("doesn't publish the check of text that changed while it waited", async () => {
+    const document = TextDocument.create(
+      "file:///published.yaml",
+      "yaml",
+      1,
+      "- triggers:\n    - trigger: homeassistant\n      event: start\n",
+    );
+    // The first text's request waits until it's let go; the second's is answered at once
+    let letGo: () => void = () => undefined;
+    let asked: () => void = () => undefined;
+    const sent = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    answer = (request) => {
+      if (JSON.stringify(request).includes("start")) {
+        return new Promise((resolve) => {
+          letGo = () => resolve({ triggers: { valid: true, error: null, errors: [] } });
+          asked();
+        });
+      }
+      return Promise.resolve({ triggers: invalid({ message: "Invalid trigger", path: [0] }) });
+    };
+
+    const first = languageService.publishDiagnostics(document);
+    await sent;
+    // Edited while the first check waits for Home Assistant (the open documents are updated
+    // in place, as here)
+    TextDocument.update(
+      document,
+      [{ text: "- triggers:\n    - trigger: homeassistant\n      event: shutdown\n" }],
+      2,
+    );
+    await languageService.publishDiagnostics(document);
+    letGo();
+    await first;
+    // Only the newer check is published: the older one finished last, but would hide its error
+    assert.deepEqual(published, [["Invalid trigger"]]);
   });
 
   test("doesn't ask when the setting is off", async () => {

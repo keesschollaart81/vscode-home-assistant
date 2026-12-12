@@ -98,9 +98,8 @@ connection.onInitialize(async (params) => {
     sendDiagnostics,
     async () => {
       for (const d of documents.all()) {
-        const diagnostics =
-          await homeAsisstantLanguageService.getDiagnostics(d);
-        sendDiagnostics(d.uri, diagnostics);
+        // Only if d is still at the version that was checked (see publishDiagnostics)
+        await homeAsisstantLanguageService.publishDiagnostics(d);
       }
     },
     configurationService,
@@ -116,9 +115,7 @@ connection.onInitialize(async (params) => {
     void (async () => {
       for (const d of documents.all()) {
         try {
-          const diagnostics =
-            await homeAsisstantLanguageService.getDiagnostics(d);
-          sendDiagnostics(d.uri, diagnostics);
+          await homeAsisstantLanguageService.publishDiagnostics(d);
         } catch (error) {
           console.error(`Failed to refresh diagnostics for ${d.uri}: ${error}`);
         }

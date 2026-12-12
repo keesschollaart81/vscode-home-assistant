@@ -242,15 +242,27 @@ export class HomeAssistantLanguageService {
         await this.findAndApplySchemas();
       }
 
-      const diagnostics = await this.getDiagnostics(document);
-
-      this.sendDiagnostics(document.uri, diagnostics);
+      await this.publishDiagnostics(document);
     }, 600);
   };
 
   public onDocumentOpen = async (document: TextDocument): Promise<void> => {
-    const diagnostics = await this.getDiagnostics(document);
+    await this.publishDiagnostics(document);
+  };
 
+  /**
+   * Checks the document and publishes its diagnostics, unless it changed while it was being
+   * checked: then they belong to text that's gone, and the check of the newer text publishes.
+   * Checks can finish out of order (one waiting for Home Assistant can take up to
+   * VALIDATE_CONFIG_TIMEOUT_MS), and an older one must not replace a newer one's diagnostics.
+   * The open documents are updated in place, so their version is the one they have now.
+   */
+  public publishDiagnostics = async (document: TextDocument): Promise<void> => {
+    const version = document.version;
+    const diagnostics = await this.getDiagnostics(document);
+    if (document.version !== version) {
+      return;
+    }
     this.sendDiagnostics(document.uri, diagnostics);
   };
 
