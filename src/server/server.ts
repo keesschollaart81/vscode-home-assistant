@@ -98,9 +98,8 @@ connection.onInitialize(async (params) => {
     sendDiagnostics,
     async () => {
       for (const d of documents.all()) {
-        const diagnostics =
-          await homeAsisstantLanguageService.getDiagnostics(d);
-        sendDiagnostics(d.uri, diagnostics);
+        // Only if d is still at the version that was checked (see publishDiagnostics)
+        await homeAsisstantLanguageService.publishDiagnostics(d);
       }
     },
     configurationService,
@@ -110,13 +109,13 @@ connection.onInitialize(async (params) => {
   haConnection.onConnectionEstablished = (info) => {
     console.log("Home Assistant connection established, notifying client");
     connection.sendNotification("ha_connected", info);
+    // Answers from an earlier connection, maybe to another instance, no longer apply
+    homeAsisstantLanguageService.resetHomeAssistantValidation();
     // Re-validate open documents now that registry data is available
     void (async () => {
       for (const d of documents.all()) {
         try {
-          const diagnostics =
-            await homeAsisstantLanguageService.getDiagnostics(d);
-          sendDiagnostics(d.uri, diagnostics);
+          await homeAsisstantLanguageService.publishDiagnostics(d);
         } catch (error) {
           console.error(`Failed to refresh diagnostics for ${d.uri}: ${error}`);
         }

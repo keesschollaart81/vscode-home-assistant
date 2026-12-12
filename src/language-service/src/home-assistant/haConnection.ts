@@ -121,6 +121,27 @@ export interface HassEntityRegistry {
 
 // require("home-assistant-js-websocket/dist/haws.cjs") as typeof import("home-assistant-js-websocket");
 
+/** One error of a block, as Home Assistant's validate_config command returns it */
+export interface ValidateConfigError {
+  message: string;
+  /** Keys and list indexes inside the block */
+  path: (string | number)[];
+  /** What kind of error it is, such as extra_keys_not_allowed */
+  code?: string | null;
+}
+
+/** The result for one block. Versions before errors were collected only give error. */
+export interface ValidateConfigBlockResult {
+  valid: boolean;
+  error: string | null;
+  errors?: ValidateConfigError[];
+}
+
+export type ValidateConfigRequest = Partial<Record<"triggers" | "conditions" | "actions", unknown>>;
+export type ValidateConfigResult = Partial<
+  Record<"triggers" | "conditions" | "actions", ValidateConfigBlockResult>
+>;
+
 export interface IHaConnection {
   tryConnect(): Promise<void>;
   notifyConfigUpdate(conf: any): Promise<void>;
@@ -136,6 +157,7 @@ export interface IHaConnection {
   getHassEntityRegistry(): Promise<HassEntityRegistry>;
   getHassServices(): Promise<HassServices>;
   resolveEntityCompletionDocumentation(entityId: string): Promise<MarkupContent | undefined>;
+  validateConfig(request: ValidateConfigRequest): Promise<ValidateConfigResult | undefined>;
 }
 
 export class HaConnection implements IHaConnection {
@@ -1261,6 +1283,28 @@ export class HaConnection implements IHaConnection {
       completions.push(completionItem);
     }
     return completions;
+  }
+
+  /**
+   * Has Home Assistant check triggers, conditions and actions, the way it does when it loads
+   * an automation or script. Undefined when there's no connection (or the dev mock one, which
+   * has no validation). Rejects when Home Assistant refuses the request, for example a version
+   * without the plural keys.
+   */
+  public async validateConfig(
+    request: ValidateConfigRequest,
+  ): Promise<ValidateConfigResult | undefined> {
+    if (this.configurationService.devMockConnection) {
+      return undefined;
+    }
+    await this.createConnection();
+    if (!this.connection) {
+      return undefined;
+    }
+    return this.connection.sendMessagePromise<ValidateConfigResult>({
+      type: "validate_config",
+      ...request,
+    });
   }
 
   public async getHassServices(): Promise<HassServices> {
