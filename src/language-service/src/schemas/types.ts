@@ -478,9 +478,11 @@ export type Template = string;
 export type DynamicTemplate = `{${"{" | "%" | "#"}${string}`;
 
 /**
- * @TJS-pattern ^(?:[01]\d|2[0123]):(?:[012345]\d):(?:[012345]\d)$
+ * A time of day, HH:MM or HH:MM:SS, as cv.time accepts it: the hour can have one digit
+ *
+ * @TJS-pattern ^(?:[01]?\d|2[0123]):(?:[012345]\d)(:(?:[012345]\d))?$
  */
-export type Time = `${number}:${number}:${number}`;
+export type Time = string;
 
 /**
  * @TJS-pattern ^(?:[01]\d|2[0123]):(?:[012345]\d)(:(?:[012345]\d))?$

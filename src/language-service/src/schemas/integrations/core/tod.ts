@@ -23,6 +23,8 @@ export interface BinarySensorPlatformSchema extends PlatformSchema {
   /**
    * The absolute local time value or sun event for beginning of the time range.
    * https://www.home-assistant.io/integrations/tod/#before
+   *
+   * @TJS-pattern ^(sunset|sunrise|(?:[01]?\d|2[0123]):(?:[012345]\d)(:(?:[012345]\d))?)$
    */
   before: "sunset" | "sunrise" | Time;
 
@@ -35,6 +37,8 @@ export interface BinarySensorPlatformSchema extends PlatformSchema {
   /**
    * The absolute local time value or sun event for ending of the time range.
    * https://www.home-assistant.io/integrations/tod/#after
+   *
+   * @TJS-pattern ^(sunset|sunrise|(?:[01]?\d|2[0123]):(?:[012345]\d)(:(?:[012345]\d))?)$
    */
   after: "sunset" | "sunrise" | Time;
 
