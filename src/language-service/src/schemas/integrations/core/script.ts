@@ -10,7 +10,6 @@ import { Selector } from "../selectors";
 export type Domain = "script";
 type Item = ScriptItem | BlueprintItem;
 export type ScriptFile = Schema | ScriptItem | BlueprintItem;
-export type File = ScriptFile;
 export interface Schema {
   [key: string]: Item | IncludeNamed;
 }

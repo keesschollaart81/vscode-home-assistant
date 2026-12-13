@@ -160,6 +160,24 @@ export interface IHaConnection {
   validateConfig(request: ValidateConfigRequest): Promise<ValidateConfigResult | undefined>;
 }
 
+/**
+ * Describes a failed REST request for the log. An AxiosError carries the request config,
+ * whose Authorization header holds the token, so it's never logged whole.
+ */
+export function describeRequestError(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    const status = error.response
+      ? ` (HTTP ${error.response.status}${error.response.statusText ? ` ${error.response.statusText}` : ""})`
+      : "";
+    const code = error.code ? ` [${error.code}]` : "";
+    return `${error.message}${status}${code}`;
+  }
+  if (error instanceof Error) {
+    return error.stack ?? error.message;
+  }
+  return String(error);
+}
+
 export class HaConnection implements IHaConnection {
   private connection: Connection | undefined;
 
@@ -1618,7 +1636,7 @@ export class HaConnection implements IHaConnection {
 
       return resp.data;
     } catch (error) {
-      console.error(`Error calling API ${api}:`, error);
+      console.error(`Error calling API ${api}: ${describeRequestError(error)}`);
       
       // Extract error information for better error messages
       if (error.response) {
@@ -1679,7 +1697,7 @@ export class HaConnection implements IHaConnection {
       );
       console.log(JSON.stringify(resp.data, null, 1));
     } catch (error) {
-      console.error(error);
+      console.error(`Service call ${domain}.${service} failed: ${describeRequestError(error)}`);
     }
     return Promise.resolve();
   };

@@ -5,6 +5,7 @@ import {
   DidChangeConfigurationParams,
 } from "vscode-languageserver-protocol";
 import * as vscode from "vscode";
+import { State } from "vscode-languageclient";
 import { AuthManager } from "./manager";
 
 /**
@@ -12,6 +13,8 @@ import { AuthManager } from "./manager";
  */
 export class AuthMiddleware {
   private static outputChannel: vscode.OutputChannel;
+  /** Connections the middleware is installed on: it wraps their send functions only once */
+  private static readonly installedConnections = new WeakSet<object>();
   private constructor(private readonly context: vscode.ExtensionContext) {}
 
   /**
@@ -35,6 +38,35 @@ export class AuthMiddleware {
   }
 
   /**
+   * Installs the middleware on the client's connection each time the client starts the
+   * server. The client opens a new connection for each start, including the restart after the
+   * server crashed, and the token and URL reach the server only through this middleware (the
+   * client doesn't wait for the async initializationOptions): without it a restarted server
+   * stays "Not Configured".
+   */
+  public static installOnEveryStart(
+    context: vscode.ExtensionContext,
+    client: {
+      onDidChangeState: (listener: (event: { newState: State }) => void) => vscode.Disposable;
+    },
+  ): vscode.Disposable {
+    return client.onDidChangeState((event) => {
+      if (event.newState !== State.Running) {
+        return;
+      }
+      // The connection is private to the client
+      const connection = (client as unknown as { _connection?: MessageConnection })._connection;
+      if (connection === undefined) {
+        AuthMiddleware.log("The language client is running without a connection");
+        return;
+      }
+      AuthMiddleware.install(context, connection).catch((error: unknown) =>
+        AuthMiddleware.log(`Failed to install the auth middleware: ${String(error)}`),
+      );
+    });
+  }
+
+  /**
    * Install the auth middleware on a language client connection
    * @param context Extension context
    * @param connection The client's message connection
@@ -43,6 +75,13 @@ export class AuthMiddleware {
     context: vscode.ExtensionContext,
     connection: MessageConnection
   ): Promise<void> {
+    // The language client opens a new connection each time it starts the server, so this
+    // runs for each one (see extension.ts), and once per connection
+    if (AuthMiddleware.installedConnections.has(connection)) {
+      return;
+    }
+    AuthMiddleware.installedConnections.add(connection);
+
     const middleware = new AuthMiddleware(context);
     
     AuthMiddleware.log("Installing auth middleware on connection");

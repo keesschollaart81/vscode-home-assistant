@@ -135,6 +135,9 @@ export async function activate(
   context.subscriptions.push(reporter);
 
   try {
+    // A restarted server (after a crash, say) gets a new connection that needs the middleware
+    context.subscriptions.push(AuthMiddleware.installOnEveryStart(context, client));
+
     // Start the client
     await client.start();
     context.subscriptions.push({ dispose: () => client.stop() });

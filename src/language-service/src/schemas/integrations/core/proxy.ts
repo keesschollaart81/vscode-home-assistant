@@ -7,7 +7,7 @@ import { PlatformSchema } from "../platform";
 
 export type Domain = "proxy";
 export type Schema = Item[] | IncludeList;
-export type File = Item | Item[];
+export type ProxyFile = Item | Item[];
 
 type Item = ProxyCameraPlatformSchema;
 
