@@ -59,11 +59,36 @@ if (process.argv[2] === "--quick" && schemasAreUpToDate()) {
   console.log("Generating schemas...");
   pathToSchemaMappings.forEach((mapping) => {
     console.log(mapping.path);
-    const program = TJS.getProgramFromFiles(
-      [resolve(path.join(__dirname, mapping.tsFile))],
-      compilerOptions,
+    const tsFile = resolve(path.join(__dirname, mapping.tsFile));
+    const program = TJS.getProgramFromFiles([tsFile], compilerOptions);
+    const generator = TJS.buildGenerator(program, settings);
+    if (generator === null) {
+      console.error("Schema generation failed");
+      exit(1);
+    }
+
+    // typescript-json-schema finds the type by its name alone, and when files imported by
+    // tsFile declare the same name, one of theirs wins: sensor got the automation schema
+    // because automation.ts also declared a File type. So the name must be declared once,
+    // in tsFile. Node's own types (a global File) don't count: typescript-json-schema prefers
+    // the program's types.
+    const declaringFiles = new Set(
+      generator
+        .getSymbols(mapping.fromType)
+        .flatMap((symbol) => symbol.symbol.declarations ?? [])
+        .map((declaration) => resolve(declaration.getSourceFile().fileName))
+        .filter((file) => !file.split(path.sep).includes("node_modules")),
     );
-    const schema = TJS.generateSchema(program, mapping.fromType, settings);
+    if (declaringFiles.size !== 1 || !declaringFiles.has(tsFile)) {
+      const where = [...declaringFiles].map((file) => path.relative(__dirname, file));
+      console.error(
+        `${mapping.file}: type ${mapping.fromType} must be declared once, in ${mapping.tsFile}, ` +
+          `but is declared in: ${where.join(", ") || "no file"}. Give it a unique name.`,
+      );
+      exit(1);
+    }
+
+    const schema = TJS.generateSchema(program, mapping.fromType, settings, [], generator);
     if (schema === null) {
       console.error("Schema generation failed");
       exit(1);
