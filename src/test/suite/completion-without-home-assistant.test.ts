@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { TextDocument } from "vscode-languageserver-textdocument";
+import { CompletionItem, CompletionList } from "vscode-languageserver-types";
 import { getLanguageService } from "yaml-language-server/out/src/languageservice/yamlLanguageService";
 import { HomeAssistantLanguageService } from "../../language-service/src/haLanguageService";
 import { SchemaServiceForIncludes } from "../../language-service/src/schemas/schemaService";
@@ -50,6 +51,10 @@ suite("Completion without Home Assistant", () => {
         { isConfigured: false, autoRenderTemplates: true } as any,
       );
 
+      // The schema's completions, which must still be offered
+      const schemaCompletions = CompletionList.create([CompletionItem.create("from the schema")]);
+      yamlLanguageService.doComplete = async () => schemaCompletions;
+
       for (const line of ["  entity_id: ", "  service: ", "  area_id: "]) {
         const text = `- alias: Example\n${line}\n`;
         const document = TextDocument.create("file:///completion.yaml", "yaml", 1, text);
@@ -57,7 +62,7 @@ suite("Completion without Home Assistant", () => {
           line: 1,
           character: line.length,
         });
-        assert.ok(Array.isArray(result.items), `${line.trim()} answers`);
+        assert.equal(result, schemaCompletions, `${line.trim()} offers the schema's completions`);
       }
     });
   }

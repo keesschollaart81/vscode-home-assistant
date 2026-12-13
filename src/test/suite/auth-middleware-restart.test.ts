@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import * as vscode from "vscode";
 import { State } from "vscode-languageclient";
+import { DidChangeConfigurationNotification } from "vscode-languageserver-protocol";
 import { AuthMiddleware } from "../../auth/middleware";
 
 // The language client opens a new connection each time it starts the server, including the
@@ -53,6 +54,47 @@ suite("Auth middleware on a restarted server", () => {
     for (const { connection: c, original } of [first, afterCrash]) {
       assert.notEqual(c.sendNotification, original.sendNotification);
       assert.notEqual(c.sendRequest, original.sendRequest);
+    }
+    disposable.dispose();
+  });
+
+  test("gives the server on every connection its URL and token", async () => {
+    // Made-up values, only for this test
+    const secrets: Record<string, string> = {
+      "home-assistant.url": "http://restart-test.invalid:8123",
+      "home-assistant.token": "restart-test-token",
+    };
+    const withSecrets = {
+      ...context,
+      secrets: { ...context.secrets, get: async (key: string) => secrets[key] },
+    } as unknown as vscode.ExtensionContext;
+    const client = fakeClient();
+    const disposable = AuthMiddleware.installOnEveryStart(withSecrets, client);
+
+    // A connection that hands over the first configuration it is sent
+    const recording = () => {
+      let received: (settings: unknown) => void = () => undefined;
+      const settings = new Promise<any>((resolve) => (received = resolve));
+      const send = {
+        sendRequest: async (): Promise<undefined> => undefined,
+        sendNotification: async (type: unknown, params: any): Promise<void> => {
+          if (type === DidChangeConfigurationNotification.type) {
+            received(params.settings);
+          }
+        },
+      };
+      return { connection: { ...send }, settings };
+    };
+
+    const first = recording();
+    client.start(first.connection);
+    const afterCrash = recording();
+    client.start(afterCrash.connection);
+
+    for (const { settings } of [first, afterCrash]) {
+      const sent = (await settings)["vscode-ha-config"];
+      assert.equal(sent.hostUrl, secrets["home-assistant.url"]);
+      assert.equal(sent.longLivedAccessToken, secrets["home-assistant.token"]);
     }
     disposable.dispose();
   });
