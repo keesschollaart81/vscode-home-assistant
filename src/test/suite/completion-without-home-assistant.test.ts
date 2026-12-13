@@ -17,18 +17,18 @@ suite("Completion without Home Assistant", () => {
 
   for (const [name, reason] of rejections) {
     test(`still answers when the lookups reject with ${name}`, async () => {
-      const reject = async (): Promise<never> => {
+      // The lookups made, so the test knows the rejection was reached
+      const called: string[] = [];
+      const reject = (lookup: string) => async (): Promise<never> => {
+        called.push(lookup);
         throw reason;
       };
-      const connection = {
-        getAreaCompletions: reject,
-        getDeviceCompletions: reject,
-        getDomainCompletions: reject,
-        getEntityCompletions: reject,
-        getFloorCompletions: reject,
-        getLabelCompletions: reject,
-        getServiceCompletions: reject,
-      };
+      const connection = Object.fromEntries(
+        ["Area", "Device", "Domain", "Entity", "Floor", "Label", "Service"].map((name) => [
+          `get${name}Completions`,
+          reject(`get${name}Completions`),
+        ]),
+      );
       const fileAccessor = {
         getFileContents: async (): Promise<string> => "",
         getRelativePath: (): string => "",
@@ -55,13 +55,20 @@ suite("Completion without Home Assistant", () => {
       const schemaCompletions = CompletionList.create([CompletionItem.create("from the schema")]);
       yamlLanguageService.doComplete = async () => schemaCompletions;
 
-      for (const line of ["  entity_id: ", "  service: ", "  area_id: "]) {
+      const lookups: [string, string][] = [
+        ["  entity_id: ", "getEntityCompletions"],
+        ["  service: ", "getServiceCompletions"],
+        ["  area_id: ", "getAreaCompletions"],
+      ];
+      for (const [line, lookup] of lookups) {
+        called.length = 0;
         const text = `- alias: Example\n${line}\n`;
         const document = TextDocument.create("file:///completion.yaml", "yaml", 1, text);
         const result = await languageService.onCompletion(document, {
           line: 1,
           character: line.length,
         });
+        assert.deepEqual(called, [lookup], `${line.trim()} looks up ${lookup}`);
         assert.equal(result, schemaCompletions, `${line.trim()} offers the schema's completions`);
       }
     });
