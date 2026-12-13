@@ -74,6 +74,7 @@ async function setToken(context: vscode.ExtensionContext): Promise<void> {
   
   // Always ask for the instance URL for verification
   const instanceUrl = await vscode.window.showInputBox({
+    ignoreFocusOut: true,
     prompt: "Enter your Home Assistant instance URL",
     placeHolder: "http://homeassistant.local:8123",
     value: currentUrl || "http://homeassistant.local:8123", // Pre-fill default if currentUrl is empty
@@ -103,6 +104,7 @@ async function setToken(context: vscode.ExtensionContext): Promise<void> {
   
   // Ask for the token before storing anything, so cancelling leaves the stored pair unchanged
   const token = await vscode.window.showInputBox({
+    ignoreFocusOut: true,
     prompt: "Enter your Home Assistant Long-Lived Access Token",
     password: true,
     placeHolder: "eyJhbGci..."
@@ -358,6 +360,7 @@ async function setInstanceUrl(context: vscode.ExtensionContext): Promise<void> {
   const storedUrl = await AuthManager.getSecret(context, "url");
   
   const newUrl = await vscode.window.showInputBox({
+    ignoreFocusOut: true,
     prompt: "Enter your Home Assistant instance URL",
     placeHolder: "http://homeassistant.local:8123",
     value: currentUrl || "http://homeassistant.local:8123", // Pre-fill default if currentUrl is empty

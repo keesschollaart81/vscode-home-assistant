@@ -319,6 +319,7 @@ export class AuthManager {
     // If no URL is configured, ask for it
     if (!hostUrl) {
       hostUrl = await vscode.window.showInputBox({
+        ignoreFocusOut: true,
         prompt: "Enter your Home Assistant instance URL",
         placeHolder: "http://homeassistant.local:8123",
         validateInput: (input) => {
@@ -356,6 +357,7 @@ export class AuthManager {
     // If still no token, prompt user to enter one
     if (!token) {
       token = await vscode.window.showInputBox({
+        ignoreFocusOut: true,
         prompt: "Enter your Home Assistant Long-Lived Access Token",
         password: true,
         placeHolder: "eyJhbGci..."
