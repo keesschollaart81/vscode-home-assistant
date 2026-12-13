@@ -830,11 +830,20 @@ export class HomeAssistantLanguageService {
     const currentCompletions: CompletionList =
       await this.yamlLanguageService.doComplete(textDocument, position, false);
 
-    const additionalCompletions = await this.getServiceAndEntityCompletions(
-      textDocument,
-      position,
-      currentCompletions,
-    );
+    // The completions from Home Assistant are extra. Without a connection its lookups reject,
+    // often with undefined or an error code rather than an Error, which failed the whole
+    // request ("failed unexpectedly without providing any details"): keep the schema's.
+    let additionalCompletions: CompletionItem[];
+    try {
+      additionalCompletions = await this.getServiceAndEntityCompletions(
+        textDocument,
+        position,
+        currentCompletions,
+      );
+    } catch (error) {
+      console.log("Home Assistant completions are unavailable:", error);
+      return currentCompletions;
+    }
 
     if (additionalCompletions.length === 0) {
       return currentCompletions;
