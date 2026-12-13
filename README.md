@@ -4,6 +4,24 @@
 
 </h1>
 
+# About
+
+HA Config is a VS Code extension for editing your [Home Assistant](https://www.home-assistant.io/) configuration. It understands Home Assistant's YAML, including `!include`, `!secret` and the other tags. As you edit, it checks your files against Home Assistant's schemas and offers completions and documentation. When you connect it to your Home Assistant instance, it also completes and checks entity IDs, actions, areas and other IDs against that instance, and renders templates. The [Features](#features) section below shows all of it.
+
+## Why this fork
+
+This is a fork of [Home Assistant Config Helper](https://github.com/keesschollaart81/vscode-home-assistant) by Kees Schollaart, which many people relied on for years. The original extension hasn't had a release since 2.2.0 in November 2025, while Home Assistant keeps adding and changing its configuration options. This fork exists to keep the extension maintained:
+
+- Its schemas keep up with current Home Assistant, so valid configuration isn't reported as an error.
+- It fixes bugs, including fixes found in other forks of the original.
+- It keeps its dependencies up to date, including the YAML engine behind validation and completion.
+- It adds features, such as a separate Home Assistant connection for each workspace and comments that silence warnings.
+
+It's published as a separate extension, `blown.vscode-ha-config`, and doesn't update the original. If you're switching from the original:
+
+- Uninstall or disable `keesschollaart.vscode-home-assistant` first. With both enabled you get every warning and completion twice.
+- Settings and commands start with `vscode-ha-config.` instead of `vscode-home-assistant.`, and settings from the original aren't read, so set them again. The `HASS_SERVER`, `HASS_TOKEN` and `SUPERVISOR_TOKEN` environment variables work as before.
+
 # Getting started
 
 1. Install via the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=blown.vscode-ha-config), or from [Open VSX](https://open-vsx.org/extension/blown/vscode-ha-config) for VS Code–compatible editors such as VSCodium
