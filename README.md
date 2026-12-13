@@ -28,9 +28,9 @@ It's published as a separate extension, `blown.vscode-ha-config`, and doesn't up
 
 2. Open your (local copy of the) Home Assistant Configuration with VS Code
 
-3. Configure the connection to Home Assistant via the HA Section in the VS Code Settings UI
+3. Connect to Home Assistant: run **Home Assistant: Manage Home Assistant Authentication** from the Command Palette (Ctrl+Shift+P, or Cmd+Shift+P on macOS), choose **Set Token**, and enter your instance URL and a [Long-Lived Access Token](https://www.home-assistant.io/docs/authentication/#your-account-profile). They're kept in your operating system's credential store, not in your settings.
 
-   More details in [the How-To in the Wiki](https://github.com/jlusky/vscode-ha-config/wiki/Configure-connection-and-authentication)
+   To give a workspace its own instance, or to use environment variables, see [the How-To in the Wiki](https://github.com/jlusky/vscode-ha-config/wiki/Configure-connection-and-authentication)
 
 4. Continue reading in the Wiki:
 
@@ -77,6 +77,10 @@ Snippets allow you to create commonly used data structures very quickly.
 
 Commands allow you to quickly interact with Home Assistant! Find them using Cmd+shift+P and type 'Home Assistant'
 
+## Checks by your Home Assistant instance
+
+When connected, the extension has Home Assistant itself check the triggers, conditions and actions of automations, scripts and trigger-based template entities as you edit them, and shows its errors in the editor. Blocks that use `!secret`, `!include` or other tags, and blueprints, aren't checked. Turn this off with the `vscode-ha-config.validateWithHomeAssistant` setting.
+
 ## Ignoring validation warnings
 
 When connected, the extension warns about entities, areas, devices, floors, labels, actions and secrets that your Home Assistant instance doesn't have. To silence a warning for something that exists elsewhere, for example on another instance or not created yet, add a comment:
@@ -116,7 +120,7 @@ These comments only silence the warnings above. Schema errors, such as an unknow
 
 ## Render templates
 
-Evaluate jinja templates via Home Assistant's API and see how they would render.
+Evaluate Jinja templates via Home Assistant's API and see how they would render: hover over a template to see it rendered, or run **Home Assistant: Render Template**. Turn off rendering on hover with the `vscode-ha-config.autoRenderTemplates` setting.
 
 ![image](https://user-images.githubusercontent.com/6755359/69496084-6b089d80-0ece-11ea-8496-50251b91732f.png)
 
