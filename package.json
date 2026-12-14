@@ -778,7 +778,7 @@
     "lint-staged": "^17.7.0",
     "markdown-it": "^15.0.3",
     "mocha": "^12.0.3",
-    "ovsx": "^1.4.0",
+    "ovsx": "^1.5.0",
     "prettier": "^3.10.2",
     "rimraf": "6.1.4",
     "ts-loader": "^9.6.2",
