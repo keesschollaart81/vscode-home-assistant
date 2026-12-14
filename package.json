@@ -791,7 +791,7 @@
     "@vscode/extension-telemetry": "^1.5.2",
     "axios": "^1.22.0",
     "bufferutil": "^4.2.0",
-    "home-assistant-js-websocket": "^9.9.0",
+    "home-assistant-js-websocket": "^9.10.0",
     "utf-8-validate": "^6.1.0",
     "uuid": "^14.0.3",
     "vscode-json-languageservice": "^5.7.2",
