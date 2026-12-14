@@ -35,7 +35,7 @@
   },
   "devDependencies": {
     "@types/mocha": "10.0.10",
-    "@types/node": "22.20.7",
+    "@types/node": "22.20.8",
     "@types/ws": "8.18.2",
     "@types/yaml": "1.9.7",
     "@typescript/native": "npm:typescript@^7.0.2",
