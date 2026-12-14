@@ -14,6 +14,7 @@ import { debugAuthSettings } from "./auth/debug";
 import { repairAuthConfiguration } from "./auth/repair";
 import { HomeAssistantStatusBar } from "./status/statusBar";
 import { registerReloadCommands } from "./commands/reloadCommands";
+import { claimHomeAssistantFilesWhenAvailable } from "./yamlExtension";
 
 // Application Insights resource for this extension (owned by the blown publisher).
 // Connection strings are not secrets: they only allow sending data, and ship in every .vsix.
@@ -34,6 +35,9 @@ export async function activate(
   context: vscode.ExtensionContext,
 ): Promise<void> {
   console.log("Home Assistant Extension has been activated!");
+
+  // Keep Red Hat's YAML extension from checking Home Assistant files against unrelated schemas
+  context.subscriptions.push(claimHomeAssistantFilesWhenAvailable());
 
   // Initialize status bar
   const statusBar = new HomeAssistantStatusBar(context);
