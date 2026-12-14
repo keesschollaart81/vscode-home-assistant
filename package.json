@@ -767,7 +767,7 @@
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",
     "@typescript/native": "npm:typescript@^7.0.2",
-    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-cli": "^0.0.16",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
@@ -805,9 +805,6 @@
     "yaml-language-server": "2.0.0"
   },
   "overrides": {
-    "@vscode/test-cli": {
-      "diff": "^8.0.4"
-    },
     "glob": "$glob",
     "minimatch": "^11.0.10",
     "serialize-javascript": "^7.1.3"
