@@ -66,7 +66,13 @@ export async function claimHomeAssistantFiles(
   if (typeof api?.registerContributor !== "function") {
     return false;
   }
-  // false when it's registered already, for example after Red Hat's extension was enabled again
+  // Red Hat's API can't ask for open documents to be checked again, and it needn't. Its server
+  // applies SchemaStore schemas only once it has fetched the SchemaStore catalogue, while it
+  // starts, and then checks every open document again; this runs as soon as its activate()
+  // resolves, before that. When it's running already, a document opening asks this contributor
+  // for its schema, and this registers on that same open event, before the request arrives.
+  // registerContributor returns false when it's registered already, for example after Red Hat's
+  // extension was enabled again.
   api.registerContributor(
     CONTRIBUTOR,
     (resource) => schemaForResource(resource, documents()),
