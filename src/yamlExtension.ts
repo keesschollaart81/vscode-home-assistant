@@ -1,3 +1,4 @@
+import picomatch from "picomatch";
 import * as vscode from "vscode";
 
 /**
@@ -8,8 +9,9 @@ import * as vscode from "vscode";
  * against Home Assistant's schemas.
  *
  * A schema another extension contributes through Red Hat's API comes before SchemaStore, so
- * this contributes a schema that accepts anything for each open home-assistant document. Red
- * Hat's own checks of the YAML syntax are unchanged.
+ * this contributes a schema that accepts anything for each open home-assistant document, unless
+ * the user's yaml.schemas setting gives it one. Red Hat's own checks of the YAML syntax are
+ * unchanged.
  */
 export const YAML_EXTENSION_ID = "redhat.vscode-yaml";
 
@@ -32,13 +34,66 @@ interface YamlExtensionApi {
   ): boolean;
 }
 
-/** The schema for a resource Red Hat asks about: ours for a home-assistant document, else none */
+/** The yaml.schemas setting: a schema's URI or path, and the file pattern or patterns it applies to */
+export type YamlSchemasSetting = Record<string, string | readonly string[]>;
+
+/**
+ * Whether the yaml.schemas setting associates a schema with a resource, matched as Red Hat's
+ * server matches it (yaml-language-server's FilePatternAssociation): against the resource's URI,
+ * each pattern prefixed with `**` and a slash after a leading slash is dropped, and a pattern
+ * starting with `!` excludes what it matches.
+ */
+export function yamlSchemasMatch(resource: string, schemas: YamlSchemasSetting | undefined): boolean {
+  for (const patterns of Object.values(schemas ?? {})) {
+    const include: string[] = [];
+    const exclude: string[] = [];
+    for (let pattern of typeof patterns === "string" ? [patterns] : patterns) {
+      if (typeof pattern !== "string") {
+        continue;
+      }
+      const negated = pattern.startsWith("!");
+      if (negated) {
+        pattern = pattern.substring(1);
+      }
+      if (pattern.startsWith("/")) {
+        pattern = pattern.substring(1);
+      }
+      if (pattern.length > 0) {
+        (negated ? exclude : include).push(`**/${pattern}`);
+      }
+    }
+    try {
+      if (
+        include.length > 0 &&
+        picomatch(include, { noglobstar: false })(resource) &&
+        !(exclude.length > 0 && picomatch(exclude, { noglobstar: false })(resource))
+      ) {
+        return true;
+      }
+    } catch {
+      // Red Hat ignores a pattern it can't parse, so this does too
+    }
+  }
+  return false;
+}
+
+/**
+ * The schema for a resource Red Hat asks about: ours for a home-assistant document, else none.
+ * None either when the user's yaml.schemas setting gives the document a schema: Red Hat asks this
+ * before it looks at that setting, and with none from here it uses that schema, which comes
+ * before SchemaStore's.
+ */
 export function schemaForResource(
   resource: string,
   documents: readonly { uri: vscode.Uri; languageId: string }[],
+  yamlSchemas: () => YamlSchemasSetting | undefined = () =>
+    vscode.workspace.getConfiguration("yaml").get<YamlSchemasSetting>("schemas"),
 ): string | undefined {
   const document = documents.find((d) => d.uri.toString() === resource);
-  return document?.languageId === "home-assistant" ? SCHEMA_URI : undefined;
+  if (document?.languageId !== "home-assistant") {
+    return undefined;
+  }
+  return yamlSchemasMatch(resource, yamlSchemas()) ? undefined : SCHEMA_URI;
 }
 
 /**

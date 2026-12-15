@@ -12,6 +12,7 @@ import {
   SCHEMA_URI,
   schemaForResource,
   YAML_EXTENSION_ID,
+  yamlSchemasMatch,
 } from "../../yamlExtension";
 
 // Red Hat's YAML extension 2.0.0 also checks home-assistant documents, against SchemaStore
@@ -130,5 +131,115 @@ suite("Red Hat YAML extension schemas", () => {
     service.registerCustomSchemaProvider(async () => SCHEMA_URI);
     const after = await service.doValidation(document, false);
     assert.deepEqual(after.map((d) => d.message), []);
+  });
+
+  // A schema the user associates through yaml.schemas still applies: Red Hat asks the contributor
+  // before it reads that setting, so the contributor stays out of the way for those files
+  test("leaves files to the user's yaml.schemas setting", () => {
+    const schemas = { "https://example.invalid/mine.json": "blueprints/**/motion.yaml" };
+    assert.equal(schemaForResource(blueprint.toString(), documents, () => schemas), undefined);
+    assert.equal(schemaForResource(blueprint.toString(), documents, () => ({})), SCHEMA_URI);
+    assert.equal(schemaForResource(blueprint.toString(), documents, () => undefined), SCHEMA_URI);
+  });
+
+  test("matches yaml.schemas patterns as Red Hat does", () => {
+    const uri = vscode.Uri.file("/config/packages/custom.yaml").toString();
+    const match = (patterns: string | string[]) => yamlSchemasMatch(uri, { "mine.json": patterns });
+    assert.equal(match("custom.yaml"), true);
+    assert.equal(match("/custom.yaml"), true);
+    assert.equal(match("packages/*.yaml"), true);
+    assert.equal(match("*.yaml"), true);
+    assert.equal(match(["other.yaml", "custom.yaml"]), true);
+    assert.equal(match(["*.yaml", "!packages/*.yaml"]), false);
+    assert.equal(match("other.yaml"), false);
+    assert.equal(match("ustom.yaml"), false);
+    assert.equal(match(""), false);
+    assert.equal(match([]), false);
+    assert.equal(yamlSchemasMatch(uri, undefined), false);
+  });
+
+  // Checks the matching against the YAML language server Red Hat's extension runs: for each
+  // pattern and file, it applies a yaml.schemas schema exactly when yamlSchemasMatch says so
+  test("matches the same files as Red Hat's language server", async () => {
+    const rejectAll = JSON.stringify({ not: {} });
+    const cases: [string | string[], string][] = [
+      ["custom.yaml", "/config/custom.yaml"],
+      ["custom.yaml", "/config/packages/custom.yaml"],
+      ["/custom.yaml", "/config/custom.yaml"],
+      ["ustom.yaml", "/config/custom.yaml"],
+      ["packages/*.yaml", "/config/packages/custom.yaml"],
+      ["packages/*.yaml", "/config/packages/deep/custom.yaml"],
+      ["packages/**/*.yaml", "/config/packages/deep/custom.yaml"],
+      ["*.yaml", "/config/.storage/custom.yaml"],
+      [["*.yaml", "!packages/*.yaml"], "/config/packages/custom.yaml"],
+      [["*.yaml", "!packages/*.yaml"], "/config/custom.yaml"],
+      ["config/custom.yaml", "c:/Users/me/config/custom.yaml"],
+      ["*.yml", "/config/custom.yaml"],
+    ];
+    for (const [patterns, path] of cases) {
+      const uri = vscode.Uri.file(path).toString();
+      const service = getLanguageService({
+        schemaRequestService: async () => rejectAll,
+        workspaceContext: { resolveRelativePath: (relativePath: string) => relativePath },
+        telemetry: undefined,
+      } as any);
+      service.configure({
+        validate: true,
+        schemas: [
+          {
+            uri: "https://example.invalid/mine.json",
+            fileMatch: typeof patterns === "string" ? [patterns] : patterns,
+            priority: SchemaPriority.Settings,
+          },
+        ],
+      });
+      const document = TextDocument.create(uri, "yaml", 1, "key: value\n");
+      const serverApplies = (await service.doValidation(document, false)).length > 0;
+      assert.equal(
+        yamlSchemasMatch(uri, { "https://example.invalid/mine.json": patterns }),
+        serverApplies,
+        `${JSON.stringify(patterns)} on ${uri}`,
+      );
+    }
+  });
+
+  // End to end in the same language server: the user's schema applies, SchemaStore's doesn't
+  test("with a yaml.schemas match, the user's schema applies and SchemaStore's doesn't", async () => {
+    const mine = JSON.stringify({ type: "object", required: ["mine"] });
+    const samLike = JSON.stringify({ type: "object", required: ["AWSTemplateFormatVersion"] });
+    const service = getLanguageService({
+      schemaRequestService: async (uri: string) =>
+        uri === SCHEMA_URI ? SCHEMA_CONTENT : uri.includes("mine") ? mine : samLike,
+      workspaceContext: { resolveRelativePath: (relativePath: string) => relativePath },
+      telemetry: undefined,
+    } as any);
+    const userSchemas = { "https://example.invalid/mine.json": "template.yaml" };
+    service.configure({
+      validate: true,
+      schemas: [
+        {
+          uri: "https://example.invalid/sam.json",
+          fileMatch: ["template.yaml"],
+          priority: SchemaPriority.SchemaStore,
+        },
+        {
+          uri: "https://example.invalid/mine.json",
+          fileMatch: ["template.yaml"],
+          priority: SchemaPriority.Settings,
+        },
+      ],
+    });
+    // Its own path: the language server caches parsed documents by URI and version, across tests
+    const uri = vscode.Uri.file("/config/user-schema/template.yaml");
+    const openDocuments = [{ uri, languageId: "home-assistant" }];
+    service.registerCustomSchemaProvider(async (resource: string) =>
+      schemaForResource(resource, openDocuments, () => userSchemas) ?? [],
+    );
+
+    const document = TextDocument.create(uri.toString(), "yaml", 1, "other: 1\n");
+    const messages = (await service.doValidation(document, false)).map((d) =>
+      typeof d.message === "string" ? d.message : d.message.value,
+    );    assert.ok(messages.some((m) => m.includes("mine")), messages.join("\n"));
+    assert.ok(!messages.some((m) => m.includes("AWSTemplateFormatVersion")), messages.join("\n"));
   });
 });
