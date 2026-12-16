@@ -311,6 +311,48 @@ export class HomeAssistantLanguageService {
     return diagnostics;
   };
 
+  /**
+   * Returns whether a sequence item belongs to a block-style property list.
+   *
+   * Skip earlier scalar entries at the same indentation. The owning key
+   * can be aligned with the dashes in YAML written by Home Assistant.
+   */
+  private isInMultiLinePropertyList(
+    lines: string[],
+    lineIndex: number,
+    propertyNames: string[],
+  ): boolean {
+    const itemIndent = lines[lineIndex].match(/^(\s*)/)?.[1].length ?? 0;
+
+    for (let index = lineIndex - 1; index >= 0; index--) {
+      const line = lines[index];
+      const trimmedLine = line.trim();
+
+      if (trimmedLine === "" || trimmedLine.startsWith("#")) {
+        continue;
+      }
+
+      const indent = line.match(/^(\s*)/)?.[1].length ?? 0;
+      if (indent > itemIndent) {
+        continue;
+      }
+
+      if (indent === itemIndent && trimmedLine.startsWith("- ")) {
+        // A mapping such as "- action:" or "- id:" starts a separate item.
+        if (/^-\s+[^\s:#]+:(?:\s|$)/.test(trimmedLine)) {
+          return false;
+        }
+        continue;
+      }
+
+      return propertyNames.some((propertyName) =>
+        new RegExp(`^\\s*${propertyName}\\s*:\\s*$`).test(line),
+      );
+    }
+
+    return false;
+  }
+
   private validateEntityIds = async (
     document: TextDocument,
   ): Promise<Diagnostic[]> => {
@@ -437,27 +479,11 @@ export class HomeAssistantLanguageService {
         
         // Handle multi-line entity arrays
         if (line.trim().startsWith("- ")) {
-          // Check if we're in an entity list context by looking at previous lines
-          let currentLineIndex = lineIndex - 1;
-          let foundEntityProperty = false;
-          
-          while (currentLineIndex >= 0 && lines[currentLineIndex].trim() !== "") {
-            const prevLine = lines[currentLineIndex];
-            
-            for (const propertyName of EntityIdCompletionContribution.propertyMatches) {
-              if (new RegExp(`\\s*${propertyName}\\s*:\\s*$`).test(prevLine)) {
-                foundEntityProperty = true;
-                break;
-              }
-            }
-            
-            if (foundEntityProperty) {
-              break;
-            }
-            currentLineIndex--;
-          }
-          
-          if (foundEntityProperty) {
+          if (this.isInMultiLinePropertyList(
+            lines,
+            lineIndex,
+            EntityIdCompletionContribution.propertyMatches,
+          )) {
             const entityMatch = line.match(/^\s*-\s*([^#\n]+)/);
             if (entityMatch) {
               const entityValue = entityMatch[1].trim().replace(/^["']|["']$/g, "");
@@ -655,27 +681,11 @@ export class HomeAssistantLanguageService {
         
         // Handle multi-line area arrays
         if (line.trim().startsWith("- ")) {
-          // Check if we're in an area list context by looking at previous lines
-          let currentLineIndex = lineIndex - 1;
-          let foundAreaProperty = false;
-          
-          while (currentLineIndex >= 0 && lines[currentLineIndex].trim() !== "") {
-            const prevLine = lines[currentLineIndex];
-            
-            for (const propertyName of AreaCompletionContribution.propertyMatches) {
-              if (new RegExp(`\\s*${propertyName}\\s*:\\s*$`).test(prevLine)) {
-                foundAreaProperty = true;
-                break;
-              }
-            }
-            
-            if (foundAreaProperty) {
-              break;
-            }
-            currentLineIndex--;
-          }
-          
-          if (foundAreaProperty) {
+          if (this.isInMultiLinePropertyList(
+            lines,
+            lineIndex,
+            AreaCompletionContribution.propertyMatches,
+          )) {
             const areaMatch = line.match(/^\s*-\s*([^#\n]+)/);
             if (areaMatch) {
               const areaValue = areaMatch[1].trim().replace(/^["']|["']$/g, "");
@@ -883,27 +893,11 @@ export class HomeAssistantLanguageService {
         
         // Handle multi-line device arrays
         if (line.trim().startsWith("- ")) {
-          // Check if we're in a device list context by looking at previous lines
-          let currentLineIndex = lineIndex - 1;
-          let foundDeviceProperty = false;
-          
-          while (currentLineIndex >= 0 && lines[currentLineIndex].trim() !== "") {
-            const prevLine = lines[currentLineIndex];
-            
-            for (const propertyName of DeviceCompletionContribution.propertyMatches) {
-              if (new RegExp(`\\s*${propertyName}\\s*:\\s*$`).test(prevLine)) {
-                foundDeviceProperty = true;
-                break;
-              }
-            }
-            
-            if (foundDeviceProperty) {
-              break;
-            }
-            currentLineIndex--;
-          }
-          
-          if (foundDeviceProperty) {
+          if (this.isInMultiLinePropertyList(
+            lines,
+            lineIndex,
+            DeviceCompletionContribution.propertyMatches,
+          )) {
             const deviceMatch = line.match(/^\s*-\s*([^#\n]+)/);
             if (deviceMatch) {
               const deviceValue = deviceMatch[1].trim().replace(/^["']|["']$/g, "");
@@ -1111,27 +1105,11 @@ export class HomeAssistantLanguageService {
         
         // Handle multi-line floor arrays
         if (line.trim().startsWith("- ")) {
-          // Check if we're in a floor list context by looking at previous lines
-          let currentLineIndex = lineIndex - 1;
-          let foundFloorProperty = false;
-          
-          while (currentLineIndex >= 0 && lines[currentLineIndex].trim() !== "") {
-            const prevLine = lines[currentLineIndex];
-            
-            for (const propertyName of FloorCompletionContribution.propertyMatches) {
-              if (new RegExp(`\\s*${propertyName}\\s*:\\s*$`).test(prevLine)) {
-                foundFloorProperty = true;
-                break;
-              }
-            }
-            
-            if (foundFloorProperty) {
-              break;
-            }
-            currentLineIndex--;
-          }
-          
-          if (foundFloorProperty) {
+          if (this.isInMultiLinePropertyList(
+            lines,
+            lineIndex,
+            FloorCompletionContribution.propertyMatches,
+          )) {
             const floorMatch = line.match(/^\s*-\s*([^#\n]+)/);
             if (floorMatch) {
               const floorValue = floorMatch[1].trim().replace(/^["']|["']$/g, "");
@@ -1472,27 +1450,11 @@ export class HomeAssistantLanguageService {
         
         // Handle multi-line label arrays
         if (line.trim().startsWith("- ")) {
-          // Check if we're in a label list context by looking at previous lines
-          let currentLineIndex = lineIndex - 1;
-          let foundLabelProperty = false;
-          
-          while (currentLineIndex >= 0 && lines[currentLineIndex].trim() !== "") {
-            const prevLine = lines[currentLineIndex];
-            
-            for (const propertyName of LabelCompletionContribution.propertyMatches) {
-              if (new RegExp(`\\s*${propertyName}\\s*:\\s*$`).test(prevLine)) {
-                foundLabelProperty = true;
-                break;
-              }
-            }
-            
-            if (foundLabelProperty) {
-              break;
-            }
-            currentLineIndex--;
-          }
-          
-          if (foundLabelProperty) {
+          if (this.isInMultiLinePropertyList(
+            lines,
+            lineIndex,
+            LabelCompletionContribution.propertyMatches,
+          )) {
             const labelMatch = line.match(/^\s*-\s*([^#\n]+)/);
             if (labelMatch) {
               const labelValue = labelMatch[1].trim().replace(/^["']|["']$/g, "");
@@ -1725,27 +1687,11 @@ export class HomeAssistantLanguageService {
             continue;
           }
           
-          // Check if we're in an action list context by looking at previous lines
-          let currentLineIndex = lineIndex - 1;
-          let foundActionProperty = false;
-          
-          while (currentLineIndex >= 0 && lines[currentLineIndex].trim() !== "") {
-            const prevLine = lines[currentLineIndex];
-            
-            for (const propertyName of ServicesCompletionContribution.propertyMatches) {
-              if (new RegExp(`\\s*${propertyName}\\s*:\\s*$`).test(prevLine)) {
-                foundActionProperty = true;
-                break;
-              }
-            }
-            
-            if (foundActionProperty) {
-              break;
-            }
-            currentLineIndex--;
-          }
-          
-          if (foundActionProperty) {
+          if (this.isInMultiLinePropertyList(
+            lines,
+            lineIndex,
+            ServicesCompletionContribution.propertyMatches,
+          )) {
             const actionMatch = line.match(/^\s*-\s*([^#\n]+)/);
             if (actionMatch) {
               const actionValue = actionMatch[1].trim().replace(/^["']|["']$/g, "");
