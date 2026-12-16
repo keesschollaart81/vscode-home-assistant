@@ -224,6 +224,31 @@ automation:
     assert.strictEqual(deviceDiagnostics[0].message, "Device 'unknown_device' does not exist in your Home Assistant instance");
   });
 
+  test("Validates later device IDs without capturing sibling actions or automations", async () => {
+    const content = `- id: '123'
+  actions:
+  - action: light.turn_on
+    target:
+      device_id:
+      - device_1234
+      # Another device
+
+      - device_5678
+      - missing_device
+  - action: light.toggle
+- id: '456'
+  actions:
+  - action: light.turn_off
+`;
+
+    const document = TextDocument.create("file:///automations.yaml", "yaml", 1, content);
+    const diagnostics = await languageService.getDiagnostics(document);
+    const devices = diagnostics.filter(d => d.code === "unknown-device");
+
+    assert.deepStrictEqual(devices.map(d => d.range.start.line), [9]);
+    assert.ok(devices[0].message.includes("missing_device"));
+  });
+
   test("Does not treat later list items as device IDs", async () => {
     const content = `automation:
   - alias: "Test Automation"

@@ -314,10 +314,8 @@ export class HomeAssistantLanguageService {
   /**
    * Returns whether a sequence item belongs to a block-style property list.
    *
-   * A blank line is not a YAML scope boundary. Walk backwards only until the
-   * current item's parent or sibling indentation is reached, so a list under
-   * an earlier property cannot capture unrelated list entries later in the
-   * document.
+   * Skip earlier scalar entries at the same indentation. The owning key
+   * can be aligned with the dashes in YAML written by Home Assistant.
    */
   private isInMultiLinePropertyList(
     lines: string[],
@@ -335,18 +333,21 @@ export class HomeAssistantLanguageService {
       }
 
       const indent = line.match(/^(\s*)/)?.[1].length ?? 0;
-      const isProperty = propertyNames.some((propertyName) =>
+      if (indent > itemIndent) {
+        continue;
+      }
+
+      if (indent === itemIndent && trimmedLine.startsWith("- ")) {
+        // A mapping such as "- action:" or "- id:" starts a separate item.
+        if (/^-\s+[^\s:#]+:(?:\s|$)/.test(trimmedLine)) {
+          return false;
+        }
+        continue;
+      }
+
+      return propertyNames.some((propertyName) =>
         new RegExp(`^\\s*${propertyName}\\s*:\\s*$`).test(line),
       );
-
-      if (isProperty && indent <= itemIndent) {
-        return true;
-      }
-
-      // A sibling or parent mapping/list item ends the property list.
-      if (indent <= itemIndent) {
-        return false;
-      }
     }
 
     return false;
