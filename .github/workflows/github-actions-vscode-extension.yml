@@ -77,7 +77,18 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # Pull requests test macOS on GitHub's runners. Every other event needs write access to
+    # start, so those use the maintainer's self-hosted Mac, labelled poptart.
+    #
+    # This alone doesn't keep pull requests off that Mac: a PR runs its own copy of this file and
+    # could ask for it. The repository's Actions settings require approval for every outside
+    # contributor's run, so check a PR's changes to .github/workflows before approving one.
+    runs-on: >-
+      ${{ matrix.os == 'macos-latest'
+      && github.event_name != 'pull_request'
+      && github.repository == 'jlusky/vscode-ha-config'
+      && fromJSON('["self-hosted", "macOS", "poptart"]')
+      || matrix.os }}
     timeout-minutes: 20
 
     steps:
@@ -116,10 +127,10 @@ jobs:
         run: bash scripts/ci-result.test.sh
 
   # The single required check for branch protection. It always runs, and passes only if
-  # every job it depends on succeeded or was skipped (docs-only PR). On pull requests and dev
-  # pushes, a macOS job GitHub cancelled because no hosted macOS runner picked it up passes
-  # with a warning, so a full macOS queue doesn't block merging. Releases still need every job
-  # to pass. See scripts/ci-result.sh.
+  # every job it depends on succeeded or was skipped (docs-only PR). On pull requests, a macOS
+  # job GitHub cancelled because no hosted macOS runner picked it up passes with a warning, so a
+  # full macOS queue doesn't block merging. Releases still need every job to pass. See
+  # scripts/ci-result.sh.
   result:
     name: Extension result
     if: always()
