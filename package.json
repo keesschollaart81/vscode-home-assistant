@@ -437,6 +437,16 @@
       }
     ],
     "configurationDefaults": {
+      "yaml.customTags": [
+        "!include scalar",
+        "!include_dir_list scalar",
+        "!include_dir_merge_list scalar",
+        "!include_dir_merge_named scalar",
+        "!include_dir_named scalar",
+        "!env_var scalar",
+        "!input scalar",
+        "!secret scalar"
+      ],
       "[home-assistant]": {
         "editor.insertSpaces": true,
         "editor.tabSize": 2,
