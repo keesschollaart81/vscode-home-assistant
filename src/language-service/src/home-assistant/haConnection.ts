@@ -178,6 +178,16 @@ export function describeRequestError(error: unknown): string {
   return String(error);
 }
 
+/** What Home Assistant answered, to add to an error message: its message if it has one, cut short */
+function describeResponseData(data: unknown): string {
+  if (data === undefined || data === null || data === "") {
+    return "";
+  }
+  const message = typeof data === "object" && "message" in data ? data.message : data;
+  const text = typeof message === "string" ? message : JSON.stringify(message);
+  return `: ${text.length > 300 ? `${text.slice(0, 300)}...` : text}`;
+}
+
 export class HaConnection implements IHaConnection {
   private connection: Connection | undefined;
 
@@ -1600,10 +1610,17 @@ export class HaConnection implements IHaConnection {
     }
   }
 
+  /**
+   * Calls Home Assistant's REST API. A failed call returns what Home Assistant answered, or an
+   * object with an error. It's also reported with console.error, which the language server shows
+   * as a notification: a caller that shows the error itself passes reportError: false, so it's
+   * only logged.
+   */
   public callApi = async (
     method: Method,
     api: string,
     requestBody?: any,
+    { reportError = true }: { reportError?: boolean } = {},
   ): Promise<any> => {
     if (this.configurationService.devMockConnection) {
       console.log(`Dev mock callApi ${method.toUpperCase()} ${api}`);
@@ -1636,14 +1653,17 @@ export class HaConnection implements IHaConnection {
 
       return resp.data;
     } catch (error) {
-      console.error(`Error calling API ${api}: ${describeRequestError(error)}`);
-      
+      // One message: each one is a notification of its own, and shows only its first argument
+      const message = `Error calling API ${api}: ${describeRequestError(error)}${describeResponseData(error.response?.data)}`;
+      if (reportError) {
+        console.error(message);
+      } else {
+        console.log(message);
+      }
+
       // Extract error information for better error messages
       if (error.response) {
         // The request was made and the server responded with a status code outside of 2xx range
-        console.error(`Response status: ${error.response.status}`);
-        console.error("Response data:", error.response.data);
-        
         // Return the error data to allow the caller to handle it
         return error.response.data;
       } else if (error.request) {

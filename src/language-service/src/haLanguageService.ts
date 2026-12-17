@@ -40,6 +40,7 @@ import { Includetype } from "./haConfig/dto";
 import { IConfigurationService } from "./configuration";
 import { applyIgnoreDirectives } from "./utils/ignoreDirectives";
 import { findKeyValues, KeyValue } from "./utils/keyValues";
+import { runtimeNamesInTemplate } from "./utils/templateNames";
 import { findConfigBlocks, formatPath, locateError } from "./utils/configBlocks";
 
 // How long Home Assistant's answer for an automation or script is reused while it's unchanged,
@@ -1177,7 +1178,7 @@ export class HomeAssistantLanguageService {
       }
       
       // Render the template
-      const renderedValue = await this.renderTemplate(templateValue);
+      const renderedValue = await this.renderTemplate(templateValue, text);
       if (renderedValue === null) {
         return null;
       }
@@ -1221,7 +1222,7 @@ export class HomeAssistantLanguageService {
     return value.includes("{{") && value.includes("}}");
   }
 
-  private async renderTemplate(template: string): Promise<string | null> {
+  private async renderTemplate(template: string, documentText: string): Promise<string | null> {
     try {
       // Check cache first
       const cacheKey = template;
@@ -1246,14 +1247,15 @@ export class HomeAssistantLanguageService {
       const result = await this.haConnection.callApi("post", "template", {
         template: template,
         strict: true,
-      });
+      }, { reportError: false }); // The hover shows the error
       
       let renderedValue: string;
       let isError = false;
       
       // Check for various error formats that Home Assistant can return
       if (this.isTemplateError(result)) {
-        renderedValue = this.formatTemplateError(result);
+        renderedValue =
+          this.explainRuntimeNames(result, template, documentText) ?? this.formatTemplateError(result);
         isError = true;
       } else {
         renderedValue = this.formatTemplateResult(result);
@@ -1333,6 +1335,32 @@ export class HomeAssistantLanguageService {
         this.templateCache.delete(entries[i][0]);
       }
     }
+  }
+
+  /**
+   * The text for a template that failed to render, when it uses names that only have a value
+   * while the automation or script runs: the error is then most likely about those, not about
+   * a mistake. Home Assistant's error is still in it, in case it is one. Not for syntax errors
+   * and unknown filters or tests, which don't depend on values.
+   */
+  private explainRuntimeNames(result: any, template: string, documentText: string): string | undefined {
+    const message = result.message;
+    if (
+      typeof message !== "string" ||
+      !message.startsWith("Error rendering template:") ||
+      /Template(Syntax|Assertion)Error/.test(message)
+    ) {
+      return undefined;
+    }
+    const names = runtimeNamesInTemplate(template, documentText);
+    if (names.length === 0) {
+      return undefined;
+    }
+    return (
+      `This template can't be previewed here. It uses ${names.join(", ")}, ` +
+      `which only ${names.length === 1 ? "has a value" : "have values"} when it runs.\n\n` +
+      `Home Assistant's answer: ${this.cleanErrorMessage(message)}`
+    );
   }
 
   private isTemplateError(result: any): boolean {
