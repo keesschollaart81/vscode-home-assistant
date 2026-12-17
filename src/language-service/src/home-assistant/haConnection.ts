@@ -267,6 +267,8 @@ export class HaConnection implements IHaConnection {
   private configUpdateQueued: Promise<void> | undefined;
   // How long an attempt to connect may take (see openConnectionWithTimeLimit)
   private connectTimeoutMs = 15 * 1000;
+  // How long Home Assistant may take to list its actions (see fetchServices)
+  private servicesTimeoutMs = 15 * 1000;
 
   // The agent of the REST calls, made for the current certificate settings (see getHttpsAgent)
   private httpsAgent: https.Agent | undefined;
@@ -1639,13 +1641,14 @@ export class HaConnection implements IHaConnection {
    * Calls Home Assistant's REST API. A failed call returns what Home Assistant answered, or an
    * object with an error. It's also reported with console.error, which the language server shows
    * as a notification. A caller that shows the error itself passes throwOnError: it gets the
-   * request's error instead, and nothing is reported.
+   * request's error instead, and nothing is reported. The request is aborted after timeoutMs,
+   * if given.
    */
   public callApi = async (
     method: Method,
     api: string,
     requestBody?: any,
-    { throwOnError = false }: { throwOnError?: boolean } = {},
+    { throwOnError = false, timeoutMs }: { throwOnError?: boolean; timeoutMs?: number } = {},
   ): Promise<any> => {
     if (this.configurationService.devMockConnection) {
       console.log(`Dev mock callApi ${method.toUpperCase()} ${api}`);
@@ -1674,6 +1677,7 @@ export class HaConnection implements IHaConnection {
           Authorization: `Bearer ${this.configurationService.token}`,
         },
         data: requestBody,
+        timeout: timeoutMs,
       });
 
       return resp.data;
@@ -1717,7 +1721,10 @@ export class HaConnection implements IHaConnection {
     if (this.configurationService.devMockConnection) {
       return Object.entries(DEV_MOCK_SERVICES).map(([domain, services]) => ({ domain, services }));
     }
-    const domains = await this.callApi("get", "services", undefined, { throwOnError: true });
+    const domains = await this.callApi("get", "services", undefined, {
+      throwOnError: true,
+      timeoutMs: this.servicesTimeoutMs,
+    });
     if (!Array.isArray(domains)) {
       throw new Error("Home Assistant didn't answer with a list of actions");
     }

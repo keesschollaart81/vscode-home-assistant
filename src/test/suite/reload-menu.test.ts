@@ -158,6 +158,25 @@ suite("Reload menu", () => {
       assert.match(result.error, /doesn't have this action/);
     });
 
+    test("doesn't wait for ever for the actions", async () => {
+      // Refuses calls, and never answers when asked for its actions
+      const silent = (request: http.IncomingMessage, response: http.ServerResponse): void => {
+        if (request.method === "POST") {
+          json(response, 400, { message: "Invalid config" });
+        }
+      };
+      await withConnection(silent, async (connection) => {
+        (connection as any).servicesTimeoutMs = 100;
+        const list: any = await connection.getReloadActions();
+        assert.equal(list.success, false);
+        assert.match(list.error, /timeout of 100ms exceeded/);
+
+        // The failure of the call itself is still the one returned
+        const call: any = await connection.callService("mqtt", "reload", undefined);
+        assert.match(call.error, /Invalid config/);
+      });
+    }).timeout(5000);
+
     test("notices that the connection ended before the answer", async () => {
       const dropped: any = await withConnection(
         (request) => void request.socket.destroy(),
