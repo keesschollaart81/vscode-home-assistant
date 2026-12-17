@@ -9,6 +9,10 @@ import {
 import { TextDocument } from "vscode-languageserver-textdocument";
 import { getLanguageService } from "yaml-language-server/out/src/languageservice/yamlLanguageService";
 import { HaConnection } from "../language-service/src/home-assistant/haConnection";
+import {
+  ReloadActionsResult,
+  ServiceCallResult,
+} from "../language-service/src/home-assistant/reloadActions";
 import { ConfigurationService } from "../language-service/src/configuration";
 import { HomeAssistantConfiguration } from "../language-service/src/haConfig/haConfig";
 import { HomeAssistantLanguageService } from "../language-service/src/haLanguageService";
@@ -238,15 +242,14 @@ connection.onInitialize(async (params) => {
     }
   });
 
-  connection.onRequest(
+  connection.onRequest<ServiceCallResult, unknown>(
     "callService",
-    (args: { domain: string; service: string; serviceData?: any }) => {
-      void haConnection.callService(
-        args.domain,
-        args.service,
-        args.serviceData,
-      );
-    },
+    (args: { domain: string; service: string; serviceData?: any }) =>
+      haConnection.callService(args.domain, args.service, args.serviceData),
+  );
+
+  connection.onRequest<ReloadActionsResult, unknown>("getReloadActions", () =>
+    haConnection.getReloadActions(),
   );
 
   connection.onRequest("checkConfig", async (_) => {
