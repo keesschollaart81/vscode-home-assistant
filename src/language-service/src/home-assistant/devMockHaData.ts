@@ -66,6 +66,13 @@ export const DEV_MOCK_SERVICES: HassServices = {
     turn_off: { name: "Generic turn off", description: "Generic service to turn off devices", fields: {}, target: {} },
     turn_on: { name: "Generic turn on", description: "Generic service to turn on devices", fields: {}, target: {} },
     restart: { name: "Restart", description: "Restart Home Assistant", fields: {}, target: {} },
+    reload_core_config: { name: "Reload core configuration", description: "Reload the core configuration", fields: {} },
+  },
+  automation: {
+    reload: { name: "Reload", description: "Reload the automation configuration", fields: {} },
+  },
+  script: {
+    reload: { name: "Reload", description: "Reload the scripts", fields: {} },
   },
   notify: {
     notify: { name: "Notify", description: "Send a notification", fields: {}, target: {} },

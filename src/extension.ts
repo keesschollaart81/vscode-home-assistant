@@ -13,6 +13,7 @@ import { manageAuth, testConnection } from "./auth/commands";
 import { debugAuthSettings } from "./auth/debug";
 import { repairAuthConfiguration } from "./auth/repair";
 import { HomeAssistantStatusBar } from "./status/statusBar";
+import { callServiceAndReport } from "./commands/callService";
 import { registerReloadCommands } from "./commands/reloadCommands";
 import { claimHomeAssistantFilesWhenAvailable } from "./yamlExtension";
 
@@ -418,14 +419,7 @@ export async function activate(
   restartCommands.forEach((mapping) => {
     context.subscriptions.push(
       vscode.commands.registerCommand(mapping.commandId, async (_) => {
-        await client.sendRequest("callService", {
-          domain: mapping.domain,
-          service: mapping.service,
-          serviceData: mapping.serviceData,
-        });
-        await vscode.window.showInformationMessage(
-          `Home Assistant service ${mapping.domain}.${mapping.service} called!`,
-        );
+        await callServiceAndReport(client, mapping, { restarts: true });
       })
     );
   });

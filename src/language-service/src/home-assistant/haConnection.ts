@@ -30,6 +30,12 @@ import {
   getDevMockHassDevices,
   getDevMockServiceCompletions,
 } from "./devMockHaData";
+import {
+  DomainServices,
+  findReloadActions,
+  ReloadActionsResult,
+  ServiceCallResult,
+} from "./reloadActions";
 
 export interface HassArea {
   area_id: string;
@@ -186,6 +192,25 @@ function describeResponseData(data: unknown): string {
   const message = typeof data === "object" && "message" in data ? data.message : data;
   const text = typeof message === "string" ? message : JSON.stringify(message);
   return `: ${text.length > 300 ? `${text.slice(0, 300)}...` : text}`;
+}
+
+/** A failed request in one line, to show to the user */
+function describeFailure(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    return `${describeRequestError(error)}${describeResponseData(error.response?.data)}`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Whether the connection ended before Home Assistant answered, as it does when it stops for a
+ * restart. A proxy, such as the Supervisor's for add-ons, answers 502 or 504 then.
+ */
+function isConnectionLost(error: unknown): boolean {
+  return (
+    axios.isAxiosError(error) &&
+    (error.response ? [502, 504].includes(error.response.status) : error.code === "ECONNRESET")
+  );
 }
 
 export class HaConnection implements IHaConnection {
@@ -1687,18 +1712,54 @@ export class HaConnection implements IHaConnection {
     return Promise.resolve("");
   };
 
+  /** Home Assistant's actions by domain, as it has them now. Rejects when it can't be asked */
+  private async fetchServices(): Promise<DomainServices[]> {
+    if (this.configurationService.devMockConnection) {
+      return Object.entries(DEV_MOCK_SERVICES).map(([domain, services]) => ({ domain, services }));
+    }
+    const domains = await this.callApi("get", "services", undefined, { throwOnError: true });
+    if (!Array.isArray(domains)) {
+      throw new Error("Home Assistant didn't answer with a list of actions");
+    }
+    return domains;
+  }
+
+  /**
+   * The actions that reload something in this Home Assistant. Asked for each time: which ones
+   * it has depends on its version and on what's set up in YAML.
+   */
+  public async getReloadActions(): Promise<ReloadActionsResult> {
+    if (!this.configurationService.isConfigured) {
+      return { success: false, error: "The connection to Home Assistant isn't set up" };
+    }
+    try {
+      return { success: true, actions: findReloadActions(await this.fetchServices()) };
+    } catch (error) {
+      console.log(`Getting the reload actions failed: ${describeRequestError(error)}`);
+      return { success: false, error: describeFailure(error) };
+    }
+  }
+
+  /** Calls a service, and says how it went. The caller shows a failure: here it's only logged */
   public callService = async (
     domain: string,
     service: string,
 
     serviceData: any,
-  ): Promise<any> => {
+  ): Promise<ServiceCallResult> => {
     if (this.configurationService.devMockConnection) {
       console.log(
         `Dev mock callService ${domain}.${service}`,
         serviceData ?? {},
       );
-      return [];
+      return { success: true };
+    }
+    if (!this.configurationService.isConfigured) {
+      return {
+        success: false,
+        error: "The connection to Home Assistant isn't set up",
+        connectionLost: false,
+      };
     }
 
     try {
@@ -1716,9 +1777,29 @@ export class HaConnection implements IHaConnection {
         `Service Call ${domain}.${service} made succesfully, response:`,
       );
       console.log(JSON.stringify(resp.data, null, 1));
+      return { success: true };
     } catch (error) {
-      console.error(`Service call ${domain}.${service} failed: ${describeRequestError(error)}`);
+      console.log(`Service call ${domain}.${service} failed: ${describeRequestError(error)}`);
+      return {
+        success: false,
+        error: (await this.isMissingService(error, domain, service))
+          ? "Home Assistant doesn't have this action. Its integration may not be set up in YAML"
+          : describeFailure(error),
+        connectionLost: isConnectionLost(error),
+      };
     }
-    return Promise.resolve();
   };
+
+  // Home Assistant answers 400 both for an action it doesn't have and for a call it refuses
+  private async isMissingService(error: unknown, domain: string, service: string): Promise<boolean> {
+    if (!axios.isAxiosError(error) || error.response?.status !== 400) {
+      return false;
+    }
+    try {
+      const domains = await this.fetchServices();
+      return !domains.some((entry) => entry.domain === domain && service in entry.services);
+    } catch {
+      return false;
+    }
+  }
 }

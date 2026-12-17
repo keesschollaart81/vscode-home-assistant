@@ -1,5 +1,10 @@
 import * as vscode from "vscode";
-import { CommandMappings } from "../extension";
+import type { CommandMappings } from "../extension";
+import type {
+  ReloadAction,
+  ReloadActionsResult,
+} from "../language-service/src/home-assistant/reloadActions";
+import { callService, callServiceAndReport, RequestSender } from "./callService";
 
 /**
  * Register all reload related commands
@@ -8,131 +13,138 @@ import { CommandMappings } from "../extension";
  * @param client The language client to send requests to
  */
 export function registerReloadCommands(
-  context: vscode.ExtensionContext, 
-  commandMappings: CommandMappings[], 
-  client: any
+  context: vscode.ExtensionContext,
+  commandMappings: CommandMappings[],
+  client: RequestSender,
 ): void {
   // Register each command mapping
-  commandMappings.filter(mapping => mapping.commandId.toLowerCase().includes("reload"))
+  commandMappings
+    .filter((mapping) => mapping.commandId.toLowerCase().includes("reload"))
     .forEach((mapping) => {
       context.subscriptions.push(
-        vscode.commands.registerCommand(mapping.commandId, async (_) => {
-          await client.sendRequest("callService", {
-            domain: mapping.domain,
-            service: mapping.service,
-            serviceData: mapping.serviceData,
-          });
-          await vscode.window.showInformationMessage(
-            `Home Assistant service ${mapping.domain}.${mapping.service} called!`,
-          );
-        })
+        vscode.commands.registerCommand(mapping.commandId, () =>
+          callServiceAndReport(client, mapping),
+        ),
       );
     });
-  
-  // Register special case for inputReload that handles multiple domains
-  context.subscriptions.push(
-    vscode.commands.registerCommand(
-      "vscode-ha-config.inputReload",
-      async (_) => {
-        const inputReloadDomains = [
-          "input_button",
-          "input_boolean",
-          "input_datetime",
-          "input_number",
-          "input_select",
-          "input_text",
-        ];
 
-        await Promise.all(
-          inputReloadDomains.map(async (domain) => {
-            await client.sendRequest("callService", {
-              domain,
-              service: "reload",
-            });
-          }),
-        );
-        await vscode.window.showInformationMessage(
-          "Home Assistant inputs reload called!",
-        );
-      },
-    )
-  );
-
-  // Register the reload integrations menu command
   context.subscriptions.push(
-    vscode.commands.registerCommand(
-      "vscode-ha-config.showReloadIntegrations",
-      () => showReloadIntegrations(commandMappings)
-    )
+    vscode.commands.registerCommand("vscode-ha-config.inputReload", () => reloadInputs(client)),
+    vscode.commands.registerCommand("vscode-ha-config.showReloadIntegrations", () =>
+      showReloadIntegrations(client),
+    ),
   );
 }
 
-/**
- * Shows a quick pick menu with all reload commands
- * @param commandMappings The command mappings defined in the extension
- */
-export async function showReloadIntegrations(commandMappings: CommandMappings[]): Promise<void> {
-  try {
-    // Filter all reload commands
-    const reloadCommands = commandMappings
-      .filter(cmd => cmd.commandId.toLowerCase().includes("reload"))
-      .filter(cmd => cmd.commandId !== "vscode-ha-config.reloadAll") // Filter out "reloadAll" since it's available in the main menu
-      .map(cmd => {
-        // Extract just the integration name (domain) from the command ID
-        // For example, extract "script" from "vscode-ha-config.scriptReload"
-        const domainName = cmd.domain === "homeassistant" ? "Core" : cmd.domain;
-        
-        return {
-          label: cmd.commandId.replace("vscode-ha-config.", ""),
-          description: `${cmd.domain}.${cmd.service}`,
-          commandId: cmd.commandId,
-          domain: cmd.domain,
-          service: cmd.service,
-          // Add a simpler name property to use in the UI
-          simpleName: domainName
-        };
-      });
-    
-    // Format commands for the quick pick
-    const formattedCommands = reloadCommands.map(cmd => {
-      // No categories needed since we're not showing them
-
-      return {
-        // Just use the integration name as the label
-        label: formatIntegrationName(cmd.simpleName),
-        // Show only the domain and service in the description
-        description: `${cmd.domain}.${cmd.service}`,
-        // Remove the detail field to simplify the display
-        commandId: cmd.commandId
-      };
-    });
-    
-    const selectedCommand = await vscode.window.showQuickPick(
-      formattedCommands,
-      { 
-        placeHolder: "Select integration to reload",
-        matchOnDescription: true
+/** The reload actions Home Assistant has, or undefined, with an error shown, if it can't be asked */
+async function getReloadActions(client: RequestSender): Promise<ReloadAction[] | undefined> {
+  const result = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Window,
+      title: "Home Assistant: getting the integrations that can be reloaded",
+    },
+    async (): Promise<ReloadActionsResult> => {
+      try {
+        return await client.sendRequest<ReloadActionsResult>("getReloadActions");
+      } catch (error) {
+        return { success: false, error: error.message };
       }
+    },
+  );
+  if (result.success === false) {
+    void vscode.window.showErrorMessage(
+      `Can't get the integrations to reload from Home Assistant: ${result.error}`,
     );
-    
-    // Execute the selected command
-    if (selectedCommand) {
-      await vscode.commands.executeCommand(selectedCommand.commandId);
-    }
-  } catch (error) {
-    vscode.window.showErrorMessage(`Error showing reload integrations: ${error.message}`);
+    return undefined;
+  }
+  return result.actions;
+}
+
+/** Reloads the input helpers Home Assistant has */
+export async function reloadInputs(client: RequestSender): Promise<void> {
+  const actions = await getReloadActions(client);
+  if (!actions) {
+    return;
+  }
+  const inputs = actions.filter(
+    ({ domain, service }) => domain.startsWith("input_") && service === "reload",
+  );
+  if (inputs.length === 0) {
+    void vscode.window.showInformationMessage("Home Assistant has no inputs to reload.");
+    return;
+  }
+  const failures: string[] = [];
+  await Promise.all(
+    inputs.map(async (action) => {
+      const result = await callService(client, action);
+      if (result.success === false) {
+        failures.push(`${action.domain}: ${result.error}`);
+      }
+    }),
+  );
+  if (failures.length > 0) {
+    void vscode.window.showErrorMessage(
+      `Reloading Home Assistant inputs failed for ${failures.join("; ")}`,
+    );
+  } else {
+    void vscode.window.showInformationMessage("Home Assistant inputs reload called!");
   }
 }
 
+export interface ReloadMenuItem extends vscode.QuickPickItem {
+  action: ReloadAction;
+}
+
+/** The entries of the menu, sorted by name. "Reload all" is left out: it's a command of its own */
+export function reloadMenuItems(actions: ReloadAction[]): ReloadMenuItem[] {
+  return actions
+    .filter(({ domain, service }) => !(domain === "homeassistant" && service === "reload_all"))
+    .map((action) => ({
+      label: reloadActionName(action),
+      description: `${action.domain}.${action.service}`,
+      action,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
 /**
- * Format an integration name to be more readable
+ * Shows a menu with the reload actions Home Assistant has, and calls the one chosen
+ * @param client The language client to send requests to
  */
-function formatIntegrationName(name: string): string {
-  // Capitalize first letter
-  let formatted = name.charAt(0).toUpperCase() + name.slice(1);
-  
-  // Insert spaces before capital letters
-  formatted = formatted.replace(/([A-Z])/g, " $1").trim();
-  
-  return formatted;
+export async function showReloadIntegrations(client: RequestSender): Promise<void> {
+  const actions = await getReloadActions(client);
+  if (!actions) {
+    return;
+  }
+  const selected = await vscode.window.showQuickPick(reloadMenuItems(actions), {
+    placeHolder: "Select integration to reload",
+    matchOnDescription: true,
+  });
+  if (selected) {
+    await callServiceAndReport(client, selected.action);
+  }
+}
+
+// Names that can't be made from the action
+const actionNames: Record<string, string> = {
+  "frontend.reload_themes": "Themes",
+  "homeassistant.reload_core_config": "Core configuration",
+  "homeassistant.reload_custom_templates": "Custom Jinja2 templates",
+  "lovelace.reload_resources": "Dashboard resources",
+};
+const domainNames: Record<string, string> = {
+  homekit: "HomeKit",
+  knx: "KNX",
+  min_max: "Min/Max",
+  mqtt: "MQTT",
+  rest: "REST",
+  rest_command: "REST command",
+};
+
+/** "generic_thermostat.reload" is "Generic thermostat", "scheduler.reload_storage" "Scheduler: storage" */
+function reloadActionName({ domain, service }: ReloadAction): string {
+  const spaced = domain.replace(/_/g, " ");
+  const name = domainNames[domain] ?? spaced.charAt(0).toUpperCase() + spaced.slice(1);
+  const what = service.replace(/^reload_?/, "").replace(/_/g, " ");
+  return actionNames[`${domain}.${service}`] ?? (what ? `${name}: ${what}` : name);
 }
