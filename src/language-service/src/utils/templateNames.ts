@@ -16,23 +16,79 @@ export function runtimeNamesInTemplate(template: string, documentText: string): 
   return [...used].filter((name) => runtime.has(name));
 }
 
-/** The names in a template's expressions, without attributes, arguments' names and its own variables */
+/**
+ * The names a template reads from outside it. Goes through its tags in order, with the names
+ * that set, for, macro, with and import define, so `{% set x = x.id %}` still reads the outer x.
+ */
 function namesInTemplate(template: string): Set<string> {
   const names = new Set<string>();
-  const own = new Set<string>();
-  const withoutComments = template.replace(/\{#.*?#\}/gs, "");
-  for (const [, expression, statement] of withoutComments.matchAll(/\{\{(.*?)\}\}|\{%(.*?)%\}/gs)) {
-    const code = (expression ?? statement).replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gs, "\"\"");
-    const ownNames = statement === undefined ? null : /^[-+]?\s*(?:set|for)\s+([\w\s,]+?)\s*(?:=|\bin\b|$)/.exec(code);
-    for (const name of ownNames?.[1].match(/[A-Za-z_]\w*/g) ?? []) {
-      own.add(name);
+  // The template's own names: one set for each block they're limited to, innermost last
+  const scopes: Set<string>[] = [new Set()];
+  // The names of {% set name %}...{% endset %} blocks, defined once the block ends
+  const openSets: string[][] = [];
+
+  const read = (code: string, own: readonly string[] = []) => {
+    // Not after a dot (an attribute) or inside a word, not after | or is (a filter or a test),
+    // and not before a single = (an argument)
+    for (const [name] of code.matchAll(
+      /(?<![\w.])(?<!\|\s*)(?<!\bis\s+(?:not\s+)?)[A-Za-z_]\w*(?!\w|\s*=(?!=))/g,
+    )) {
+      if (!own.includes(name) && !scopes.some((scope) => scope.has(name))) {
+        names.add(name);
+      }
     }
-    // Not after a dot (an attribute) or inside a word, and not before a single = (an argument)
-    for (const [name] of code.matchAll(/(?<![\w.])[A-Za-z_]\w*(?!\w|\s*=(?!=))/g)) {
-      names.add(name);
+  };
+  const define = (defined: readonly string[]) => defined.forEach((name) => scopes.at(-1)?.add(name));
+  const identifiers = (code: string): string[] => code.match(/[A-Za-z_]\w*/g) ?? [];
+
+  const withoutComments = template.replace(/\{#.*?#\}/gs, "");
+  for (const [, expression, tag] of withoutComments.matchAll(/\{\{(.*?)\}\}|\{%[-+]?(.*?)[-+]?%\}/gs)) {
+    const code = (expression ?? tag).replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gs, "\"\"");
+    const [, keyword = "", rest = ""] =
+      tag === undefined ? [] : /^\s*([a-z]+)\b\s*(.*?)\s*$/s.exec(code) ?? [];
+
+    if (keyword === "set") {
+      const [, targets, value] = /^([^=]+?)\s*=(.*)$/s.exec(rest) ?? [];
+      if (targets === undefined) {
+        openSets.push(identifiers(rest).slice(0, 1));
+      } else {
+        read(value);
+        if (targets.includes(".")) {
+          read(targets); // An attribute of a namespace
+        } else {
+          define(identifiers(targets));
+        }
+      }
+    } else if (keyword === "endset") {
+      define(openSets.pop() ?? []);
+    } else if (keyword === "for") {
+      const [, targets = "", iterated = ""] = /^(.*?)\bin\b(.*)$/s.exec(rest) ?? [];
+      const own = [...identifiers(targets), "loop"];
+      // The loop's own filter (for x in y if x) can use its names, what it loops over can't
+      const [, list, filter] = /^(.*?)\bif\b((?:(?!\belse\b).)*)$/s.exec(iterated) ?? [undefined, iterated, ""];
+      read(list);
+      read(filter, own);
+      scopes.push(new Set(own));
+    } else if (keyword === "macro") {
+      const [, name = "", parameters = ""] = /^(\w+)\s*\((.*)\)$/s.exec(rest) ?? [];
+      define([name]);
+      const own = parameters.split(",").flatMap((parameter) => identifiers(parameter).slice(0, 1));
+      read(parameters, own);
+      scopes.push(new Set(own));
+    } else if (keyword === "with") {
+      read(rest);
+      scopes.push(new Set([...rest.matchAll(/([A-Za-z_]\w*)\s*=(?!=)/g)].map(([, name]) => name)));
+    } else if (["endfor", "endmacro", "endwith"].includes(keyword)) {
+      if (scopes.length > 1) {
+        scopes.pop();
+      }
+    } else if (keyword === "import" || keyword === "from") {
+      define(identifiers(rest.replace(/^.*?\b(?:import|as)\b/s, "")));
+    } else {
+      read(code);
     }
   }
-  return new Set([...names].filter((name) => !own.has(name)));
+  return names;
 }
 
 /** The names a YAML text defines for its templates */

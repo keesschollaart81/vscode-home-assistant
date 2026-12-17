@@ -1613,14 +1613,14 @@ export class HaConnection implements IHaConnection {
   /**
    * Calls Home Assistant's REST API. A failed call returns what Home Assistant answered, or an
    * object with an error. It's also reported with console.error, which the language server shows
-   * as a notification: a caller that shows the error itself passes reportError: false, so it's
-   * only logged.
+   * as a notification. A caller that shows the error itself passes throwOnError: it gets the
+   * request's error instead, and nothing is reported.
    */
   public callApi = async (
     method: Method,
     api: string,
     requestBody?: any,
-    { reportError = true }: { reportError?: boolean } = {},
+    { throwOnError = false }: { throwOnError?: boolean } = {},
   ): Promise<any> => {
     if (this.configurationService.devMockConnection) {
       console.log(`Dev mock callApi ${method.toUpperCase()} ${api}`);
@@ -1653,13 +1653,13 @@ export class HaConnection implements IHaConnection {
 
       return resp.data;
     } catch (error) {
-      // One message: each one is a notification of its own, and shows only its first argument
-      const message = `Error calling API ${api}: ${describeRequestError(error)}${describeResponseData(error.response?.data)}`;
-      if (reportError) {
-        console.error(message);
-      } else {
-        console.log(message);
+      if (throwOnError) {
+        throw error;
       }
+      // One message: each one is a notification of its own, and shows only its first argument
+      console.error(
+        `Error calling API ${api}: ${describeRequestError(error)}${describeResponseData(error.response?.data)}`,
+      );
 
       // Extract error information for better error messages
       if (error.response) {

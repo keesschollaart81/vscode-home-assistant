@@ -25,6 +25,7 @@ import { EntityIdCompletionContribution } from "./completionHelpers/entityIds";
 import { FloorCompletionContribution } from "./completionHelpers/floors";
 import { LabelCompletionContribution } from "./completionHelpers/labels";
 import {
+  describeRequestError,
   HaConnection,
   HassEntityRegistry,
   ValidateConfigRequest,
@@ -1247,15 +1248,14 @@ export class HomeAssistantLanguageService {
       const result = await this.haConnection.callApi("post", "template", {
         template: template,
         strict: true,
-      }, { reportError: false }); // The hover shows the error
+      }, { throwOnError: true }); // The hover shows the error
       
       let renderedValue: string;
       let isError = false;
       
       // Check for various error formats that Home Assistant can return
       if (this.isTemplateError(result)) {
-        renderedValue =
-          this.explainRuntimeNames(result, template, documentText) ?? this.formatTemplateError(result);
+        renderedValue = this.formatTemplateError(result);
         isError = true;
       } else {
         renderedValue = this.formatTemplateResult(result);
@@ -1271,15 +1271,18 @@ export class HomeAssistantLanguageService {
       
       return renderedValue;
     } catch (error) {
-      console.log("Error rendering template:", error);
-      
-      // Handle axios/HTTP errors that weren't caught by callApi
+      console.log(`Error rendering template: ${describeRequestError(error)}`);
+
+      // Home Assistant answered with an error status
       if (error && typeof error === "object" && "response" in error) {
         const axiosError = error as any;
         if (axiosError.response?.data) {
           // Handle Home Assistant API errors that came through as exceptions
           if (this.isTemplateError(axiosError.response.data)) {
-            return this.formatTemplateError(axiosError.response.data);
+            return (
+              this.explainRuntimeNames(axiosError.response.data, template, documentText) ??
+              this.formatTemplateError(axiosError.response.data)
+            );
           }
         }
         
@@ -1290,9 +1293,11 @@ export class HomeAssistantLanguageService {
       
       // Provide more user-friendly error messages for common cases
       if (error instanceof Error) {
+        // The code too: a refused connection to a name with several addresses has no message
+        const code = "code" in error ? String(error.code) : "";
         if (error.message.includes("Invalid URL")) {
           return "⚠️ Home Assistant connection not configured. Please set up your Home Assistant URL and token.";
-        } else if (error.message.includes("ECONNREFUSED") || error.message.includes("ENOTFOUND")) {
+        } else if (/ECONNREFUSED|ENOTFOUND/.test(`${error.message} ${code}`)) {
           return "⚠️ Unable to connect to Home Assistant. Please check your connection settings.";
         } else if (error.message.includes("401") || error.message.includes("Unauthorized")) {
           return "⚠️ Authentication failed. Please check your Home Assistant token.";
