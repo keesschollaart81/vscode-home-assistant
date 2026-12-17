@@ -25,6 +25,7 @@ import { EntityIdCompletionContribution } from "./completionHelpers/entityIds";
 import { FloorCompletionContribution } from "./completionHelpers/floors";
 import { LabelCompletionContribution } from "./completionHelpers/labels";
 import {
+  describeRequestError,
   HaConnection,
   HassEntityRegistry,
   ValidateConfigRequest,
@@ -40,6 +41,7 @@ import { Includetype } from "./haConfig/dto";
 import { IConfigurationService } from "./configuration";
 import { applyIgnoreDirectives } from "./utils/ignoreDirectives";
 import { findKeyValues, KeyValue } from "./utils/keyValues";
+import { runtimeNamesInTemplate } from "./utils/templateNames";
 import { findConfigBlocks, formatPath, locateError } from "./utils/configBlocks";
 
 // How long Home Assistant's answer for an automation or script is reused while it's unchanged,
@@ -1177,7 +1179,7 @@ export class HomeAssistantLanguageService {
       }
       
       // Render the template
-      const renderedValue = await this.renderTemplate(templateValue);
+      const renderedValue = await this.renderTemplate(templateValue, text);
       if (renderedValue === null) {
         return null;
       }
@@ -1221,7 +1223,7 @@ export class HomeAssistantLanguageService {
     return value.includes("{{") && value.includes("}}");
   }
 
-  private async renderTemplate(template: string): Promise<string | null> {
+  private async renderTemplate(template: string, documentText: string): Promise<string | null> {
     try {
       // Check cache first
       const cacheKey = template;
@@ -1246,7 +1248,7 @@ export class HomeAssistantLanguageService {
       const result = await this.haConnection.callApi("post", "template", {
         template: template,
         strict: true,
-      });
+      }, { throwOnError: true }); // The hover shows the error
       
       let renderedValue: string;
       let isError = false;
@@ -1269,15 +1271,18 @@ export class HomeAssistantLanguageService {
       
       return renderedValue;
     } catch (error) {
-      console.log("Error rendering template:", error);
-      
-      // Handle axios/HTTP errors that weren't caught by callApi
+      console.log(`Error rendering template: ${describeRequestError(error)}`);
+
+      // Home Assistant answered with an error status
       if (error && typeof error === "object" && "response" in error) {
         const axiosError = error as any;
         if (axiosError.response?.data) {
           // Handle Home Assistant API errors that came through as exceptions
           if (this.isTemplateError(axiosError.response.data)) {
-            return this.formatTemplateError(axiosError.response.data);
+            return (
+              this.explainRuntimeNames(axiosError.response.data, template, documentText) ??
+              this.formatTemplateError(axiosError.response.data)
+            );
           }
         }
         
@@ -1288,9 +1293,11 @@ export class HomeAssistantLanguageService {
       
       // Provide more user-friendly error messages for common cases
       if (error instanceof Error) {
+        // The code too: a refused connection to a name with several addresses has no message
+        const code = "code" in error ? String(error.code) : "";
         if (error.message.includes("Invalid URL")) {
           return "⚠️ Home Assistant connection not configured. Please set up your Home Assistant URL and token.";
-        } else if (error.message.includes("ECONNREFUSED") || error.message.includes("ENOTFOUND")) {
+        } else if (/ECONNREFUSED|ENOTFOUND/.test(`${error.message} ${code}`)) {
           return "⚠️ Unable to connect to Home Assistant. Please check your connection settings.";
         } else if (error.message.includes("401") || error.message.includes("Unauthorized")) {
           return "⚠️ Authentication failed. Please check your Home Assistant token.";
@@ -1333,6 +1340,32 @@ export class HomeAssistantLanguageService {
         this.templateCache.delete(entries[i][0]);
       }
     }
+  }
+
+  /**
+   * The text for a template that failed to render, when it uses names that only have a value
+   * while the automation or script runs: the error is then most likely about those, not about
+   * a mistake. Home Assistant's error is still in it, in case it is one. Not for syntax errors
+   * and unknown filters or tests, which don't depend on values.
+   */
+  private explainRuntimeNames(result: any, template: string, documentText: string): string | undefined {
+    const message = result.message;
+    if (
+      typeof message !== "string" ||
+      !message.startsWith("Error rendering template:") ||
+      /Template(Syntax|Assertion)Error/.test(message)
+    ) {
+      return undefined;
+    }
+    const names = runtimeNamesInTemplate(template, documentText);
+    if (names.length === 0) {
+      return undefined;
+    }
+    return (
+      `This template can't be previewed here. It uses ${names.join(", ")}, ` +
+      `which only ${names.length === 1 ? "has a value" : "have values"} when it runs.\n\n` +
+      `Home Assistant's answer: ${this.cleanErrorMessage(message)}`
+    );
   }
 
   private isTemplateError(result: any): boolean {
