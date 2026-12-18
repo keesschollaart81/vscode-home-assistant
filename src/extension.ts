@@ -9,6 +9,7 @@ import {
 import { TelemetryReporter } from "@vscode/extension-telemetry";
 import { AuthManager } from "./auth/manager";
 import { AuthMiddleware } from "./auth/middleware";
+import { deliverCredentialsOnStart, deliverCredentialsOnTrust } from "./auth/serverCredentials";
 import { manageAuth, testConnection } from "./auth/commands";
 import { debugAuthSettings } from "./auth/debug";
 import { repairAuthConfiguration } from "./auth/repair";
@@ -148,30 +149,7 @@ export async function activate(
     context.subscriptions.push({ dispose: () => client.stop() });
 
     // Install our auth middleware to inject the token and URL from SecretStorage
-    try {
-      // @ts-expect-error - We need to access the connection which is private
-      const connection = client._connection || client;
-      await AuthMiddleware.install(context, connection);
-      console.log("Auth middleware successfully installed");
-
-      // Force an initial configuration refresh to ensure token and URL are set
-      const config = vscode.workspace.getConfiguration("vscode-ha-config");
-
-      // Get the token and URL directly and explicitly trigger a configuration update
-      const token = await AuthManager.getToken(context);
-      const url = await AuthManager.getUrl(context); // Also check URL
-
-      if (token && url) { // Ensure both token and URL are present
-        console.log("Token and Home Assistant instance URL found, explicitly sending configuration update");
-        // Force update some setting to trigger a configuration refresh
-        await config.update("triggerConfigRefresh", Date.now(), vscode.ConfigurationTarget.Global);
-
-        // Check the status bar connection
-        statusBar.checkConnectionStatus();
-      }
-    } catch (error) {
-      console.error("Error setting up auth middleware:", error);
-    }
+    await deliverCredentialsOnStart(context, client, statusBar);
   } catch (error: unknown) {
     console.error("Failed to start the client:", error);
     if (error instanceof Error) {
@@ -559,14 +537,7 @@ export async function activate(
 
   // A workspace's own connection settings only apply once the workspace is trusted
   context.subscriptions.push(
-    vscode.workspace.onDidGrantWorkspaceTrust(async () => {
-      if (AuthManager.usesWorkspaceCredentials()) {
-        await vscode.workspace
-          .getConfiguration("vscode-ha-config")
-          .update("triggerConfigRefresh", Date.now(), vscode.ConfigurationTarget.Global);
-      }
-      statusBar.checkConnectionStatus();
-    }),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => deliverCredentialsOnTrust(client, statusBar)),
   );
 
   // Initial check for credentials
